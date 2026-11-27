@@ -249,23 +249,7 @@ void Application::Run() {
         }
 
         if (bits & MAIN_EVENT_PLAYBACK_DRAINED) {
-            if (audio_service_.IsPlaybackIdle()) {
-                notify_player_.OnPlaybackDrained();
-            }
-            // Deferred listening start (auto mode): the playback queue has
-            // drained, so it is now safe to enable voice processing.
-            if (pending_listening_start_ && GetDeviceState() == kDeviceStateListening &&
-                audio_service_.IsPlaybackIdle()) {
-                pending_listening_start_ = false;
-                StartListeningAudio();
-            }
-            // Deferred audio testing start: the cue sound has drained, so the
-            // recording will not capture the cue itself.
-            if (pending_audio_testing_start_ && GetDeviceState() == kDeviceStateAudioTesting &&
-                audio_service_.IsPlaybackIdle()) {
-                pending_audio_testing_start_ = false;
-                BeginAudioTestingRecording();
-            }
+            HandlePlaybackDrainedEvent();
         }
 
         if (bits & MAIN_EVENT_TOGGLE_CHAT) {
@@ -951,13 +935,51 @@ void Application::HandleStopListeningEvent() {
     }
 }
 
+void Application::HandlePlaybackDrainedEvent() {
+    if (audio_service_.IsPlaybackIdle()) {
+        notify_player_.OnPlaybackDrained();
+    }
+    // Deferred listening start (auto mode): the playback queue has
+    // drained, so it is now safe to enable voice processing.
+    if (pending_listening_start_ && GetDeviceState() == kDeviceStateListening &&
+        audio_service_.IsPlaybackIdle()) {
+        pending_listening_start_ = false;
+        StartListeningAudio();
+    }
+    // Deferred audio testing start. Either the previous session's replay has
+    // drained and the cue can play now, or the cue itself has drained and
+    // recording can start without capturing the cue.
+    if (GetDeviceState() == kDeviceStateAudioTesting && audio_service_.IsPlaybackIdle()) {
+        if (pending_audio_testing_cue_) {
+            pending_audio_testing_cue_ = false;
+            PlayAudioTestingCue();
+        } else if (pending_audio_testing_start_) {
+            pending_audio_testing_start_ = false;
+            BeginAudioTestingRecording();
+        }
+    }
+}
+
 void Application::StartAudioTesting() {
-    // The cue sound must drain before recording starts (see the
-    // MAIN_EVENT_PLAYBACK_DRAINED handler), otherwise the replay would
+    if (!audio_service_.IsPlaybackIdle()) {
+        // The previous session's replay is still queued: PlaySound() would block
+        // the main loop until decode queue space frees up. Defer the whole start
+        // (cue included) until MAIN_EVENT_PLAYBACK_DRAINED.
+        pending_audio_testing_cue_ = true;
+        SetDeviceState(kDeviceStateAudioTesting);
+        Board::GetInstance().GetDisplay()->SetStatus(Lang::Strings::AUDIO_TEST_PLAYBACK);
+        return;
+    }
+    PlayAudioTestingCue();
+    SetDeviceState(kDeviceStateAudioTesting);
+}
+
+void Application::PlayAudioTestingCue() {
+    // The cue sound must drain before recording starts (see
+    // HandlePlaybackDrainedEvent), otherwise the replay would
     // contain the cue itself.
     pending_audio_testing_start_ = true;
     audio_service_.PlaySound(Lang::Sounds::OGG_POPUP);
-    SetDeviceState(kDeviceStateAudioTesting);
 }
 
 void Application::BeginAudioTestingRecording() {
@@ -971,6 +993,7 @@ void Application::StopAudioTesting() {
     esp_timer_stop(audio_testing_timer_handle_);
     const bool recording_started = !pending_audio_testing_start_ && audio_testing_start_ms_ > 0;
     pending_audio_testing_start_ = false;
+    pending_audio_testing_cue_ = false;
     audio_service_.EnableAudioTesting(false);
     SetDeviceState(kDeviceStateWifiConfiguring);
     auto display = Board::GetInstance().GetDisplay();
