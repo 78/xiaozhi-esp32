@@ -8,9 +8,11 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_vendor.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "anduril.h"
 
 #define LCD_HOST SPI2_HOST
 #define PIN_CLK  40
@@ -19,13 +21,12 @@
 #define PIN_DC   38
 #define PIN_RST  42
 #define PIN_BL   20
-#define SIZE     240
-#define POSES    5
+#define SIZE     ANDURIL_SCREEN
 
 static const char *TAG = "head";
 
-extern const uint8_t faces_start[] asm("_binary_faces_bin_start");
-extern const uint8_t faces_end[] asm("_binary_faces_bin_end");
+extern const uint8_t anduril_start[] asm("_binary_anduril_bin_start");
+extern const uint8_t anduril_end[] asm("_binary_anduril_bin_end");
 
 static esp_lcd_panel_handle_t panel;
 static SemaphoreHandle_t sent;
@@ -110,36 +111,9 @@ static void face_init(void)
     assert(frame != NULL);
 }
 
-static const uint8_t *find_face(int stage, int pose, int *w, int *h, int *stride)
+static void draw(const anduril_art_t *art, uint32_t ms, bool test)
 {
-    int index = (stage - 1) * POSES + pose;
-    const uint8_t *p = faces_start;
-    for (int i = 0; p + 12 <= faces_end; i++) {
-        *w = p[4] | p[5] << 8;
-        *h = p[6] | p[7] << 8;
-        *stride = p[8] | p[9] << 8;
-        if (i == index) {
-            return p + 12 + *stride * *h <= faces_end ? p + 12 : NULL;
-        }
-        p += 12 + *stride * *h;
-    }
-    return NULL;
-}
-
-static void draw(int stage, int pose, bool test)
-{
-    memset(frame, 0, SIZE * SIZE * 2);
-    int w, h, stride;
-    const uint8_t *pixels = find_face(stage, pose, &w, &h, &stride);
-    if (pixels != NULL && w <= SIZE && h <= SIZE - 20) {
-        int x0 = (SIZE - w) / 2;
-        int y0 = (SIZE - h) / 2 - 10;
-        for (int y = 0; y < h; y++) {
-            memcpy(&frame[(y0 + y) * SIZE + x0], pixels + y * stride, w * 2);
-        }
-    } else {
-        ESP_LOGE(TAG, "face stage %d pose %d not found in faces.bin", stage, pose);
-    }
+    anduril_render(art, ms, frame);
     for (int y = 8; test && y < 28; y++) {
         for (int x = 8; x < 28; x++) {
             frame[y * SIZE + x] = color(0xFF0000);
@@ -151,11 +125,19 @@ static void draw(int stage, int pose, bool test)
 
 void app_main(void)
 {
+    anduril_art_t art;
+    if (!anduril_load(&art, anduril_start, anduril_end - anduril_start)) {
+        ESP_LOGE(TAG, "anduril.bin is malformed");
+        return;
+    }
     face_init();
-    draw(1, 0, true);
+    draw(&art, 0, true);
     backlight(100);
     ESP_LOGI(TAG, "alignment check: red square must appear top-left in the cube");
     vTaskDelay(pdMS_TO_TICKS(3000));
-    draw(1, 0, false);
-    ESP_LOGI(TAG, "showing stage 1 pose parada");
+    ESP_LOGI(TAG, "animating Anduril");
+    int64_t start = esp_timer_get_time();
+    for (;;) {
+        draw(&art, (uint32_t)((esp_timer_get_time() - start) / 1000), false);
+    }
 }
