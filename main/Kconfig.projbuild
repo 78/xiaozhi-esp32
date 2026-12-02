@@ -655,6 +655,9 @@ choice BOARD_TYPE
     config BOARD_TYPE_XMINI_C3
         bool "Xmini C3"
         depends on IDF_TARGET_ESP32C3
+    config BOARD_TYPE_C3_SUPERMINI_CUSTOM
+        bool "C3 SuperMini Custom (OLED + MPU6050 + Vibro + Buzzer)"
+        depends on IDF_TARGET_ESP32C3
     config BOARD_TYPE_XMINI_C3_4G
         bool "Xmini C3 4G"
         depends on IDF_TARGET_ESP32C3
