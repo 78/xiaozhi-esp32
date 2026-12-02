@@ -1,6 +1,13 @@
 # 产品链接
 
-[微雪电子 ESP32-S3-RLCD-4.2](https://www.waveshare.net/shop/ESP32-S3-RLCD-4.2.htm)
+- [微雪电子 ESP32-S3-RLCD-4.2](https://www.waveshare.net/shop/ESP32-S3-RLCD-4.2.htm)
+- [微雪电子 ESP32-S3-RLCD-4.2B](https://www.waveshare.net/shop/ESP32-S3-RLCD-4.2B.htm)
+
+# 型号兼容说明
+
+ESP32-S3-RLCD-4.2 和 ESP32-S3-RLCD-4.2B **均为不带触摸的型号**。ESP32-S3-RLCD-4.2B 仅增加屏幕保护盖板，两款产品共用本示例的引脚配置和固件。
+
+编译时，两款产品均选择 **Waveshare ESP32-S3-RLCD-4.2** 板型，按下方步骤编译和烧录即可。
 
 # 编译配置命令
 
