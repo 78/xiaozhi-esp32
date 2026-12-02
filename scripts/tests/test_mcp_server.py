@@ -94,27 +94,31 @@ class McpServerTest(unittest.TestCase):
                 #include "esp_err.h"
                 using nvs_handle_t = unsigned;
                 constexpr int NVS_READONLY = 0, NVS_READWRITE = 1;
-                inline std::string saved_tavily_key;
+                inline std::string saved_tavily_key, saved_firecrawl_key;
+                inline std::string& SavedKey(std::string_view key) {
+                    if (key.size() > 15) std::abort();  // NVS_KEY_NAME_MAX_SIZE - 1
+                    if (key == "tavily_api_key") return saved_tavily_key;
+                    if (key == "firecrawl_key") return saved_firecrawl_key;
+                    std::abort();
+                }
                 inline int nvs_open(const char*, int, nvs_handle_t* nvs) {
                     *nvs = 1;
                     return ESP_OK;
                 }
                 inline int nvs_get_str(nvs_handle_t, const char* key, char* buffer, size_t* size) {
-                    if (std::string_view(key) != "tavily_api_key" || saved_tavily_key.empty() ||
-                        saved_tavily_key.size() >= *size) return 1;
-                    std::memcpy(buffer, saved_tavily_key.c_str(), saved_tavily_key.size() + 1);
-                    *size = saved_tavily_key.size() + 1;
+                    const auto& saved = SavedKey(key);
+                    if (saved.empty() || saved.size() >= *size) return 1;
+                    std::memcpy(buffer, saved.c_str(), saved.size() + 1);
+                    *size = saved.size() + 1;
                     return ESP_OK;
                 }
                 inline void nvs_close(nvs_handle_t) {}
                 inline int nvs_set_str(nvs_handle_t, const char* key, const char* value) {
-                    if (std::string_view(key) != "tavily_api_key") std::abort();
-                    saved_tavily_key = value;
+                    SavedKey(key) = value;
                     return ESP_OK;
                 }
                 inline int nvs_erase_key(nvs_handle_t, const char* key) {
-                    if (std::string_view(key) != "tavily_api_key") std::abort();
-                    saved_tavily_key.clear();
+                    SavedKey(key).clear();
                     return ESP_OK;
                 }
                 inline int nvs_commit(nvs_handle_t) { return ESP_OK; }
@@ -147,24 +151,35 @@ class McpServerTest(unittest.TestCase):
                     }
                     void SetContent(std::string value) { body = std::move(value); }
                     NetworkResult<void> Open(const std::string& method, const std::string& url) {
-                        if (method != "POST" || url != "https://api.tavily.com/search" ||
-                            authorization != "Bearer tvly-host-test" ||
+                        const bool tavily = url == "https://api.tavily.com/search" &&
+                                            authorization == "Bearer tvly-host-test";
+                        const bool firecrawl =
+                            url == "https://api.firecrawl.dev/v2/search" &&
+                            authorization == "Bearer fc-host-test" &&
+                            body.find("\"origin\":\"xiaozhi-esp32\"") != std::string::npos;
+                        if (method != "POST" || !(tavily || firecrawl) ||
                             body.find("tvly-host-test") != std::string::npos ||
+                            body.find("fc-host-test") != std::string::npos ||
                             body.find("\"query\":\"sample\"") == std::string::npos) std::abort();
+                        sample = firecrawl ? kFirecrawlSample : kTavilySample;
                         return {};
                     }
                     NetworkResult<int> Read(char* buffer, size_t size) {
                         if (read) return 0;
                         read = true;
-                        if (kSample.size() > size) std::abort();
-                        std::memcpy(buffer, kSample.data(), kSample.size());
-                        return kSample.size();
+                        if (sample.size() > size) std::abort();
+                        std::memcpy(buffer, sample.data(), sample.size());
+                        return sample.size();
                     }
                     NetworkResult<int> GetStatusCode() { return 200; }
                     void Close() {}
                 private:
-                    static constexpr std::string_view kSample =
+                    static constexpr std::string_view kTavilySample =
                         R"({"answer":"host Tavily result","results":[]})";
+                    static constexpr std::string_view kFirecrawlSample =
+                        R"({"success":true,"data":{"web":[{"title":"Host Firecrawl result",)"
+                        R"("url":"https://example.com/","description":"host snippet"}]}})";
+                    std::string_view sample;
                     bool read = false;
                     std::string authorization, body;
                 };
@@ -274,8 +289,10 @@ class McpServerTest(unittest.TestCase):
                     server.AddTool("oversize", std::string(9000, 'x'), PropertyList(),
                         [](const PropertyList&) -> ToolResult { return true; });
                 }
-                if (mode == "tavily" || mode == "tavily-boot") {
+                if (mode == "tavily" || mode == "tavily-boot" || mode == "firecrawl" ||
+                    mode == "firecrawl-boot") {
                     if (mode == "tavily-boot") saved_tavily_key = "tvly-host-test";
+                    if (mode == "firecrawl-boot") saved_firecrawl_key = "fc-host-test";
                     server.AddCommonTools();
                 }
                 McpServer::ResponseSender sender;
@@ -289,6 +306,10 @@ class McpServerTest(unittest.TestCase):
                     if (request == ":set-key" || request == ":clear-key") {
                         if (McpTools::SaveTavilyApiKey(request == ":set-key" ? "tvly-host-test" : "") !=
                             ESP_OK) std::abort();
+                    } else if (request == ":set-firecrawl-key" || request == ":clear-firecrawl-key") {
+                        if (McpTools::SaveFirecrawlApiKey(
+                                request == ":set-firecrawl-key" ? "fc-host-test" : "") != ESP_OK)
+                            std::abort();
                     } else {
                         server.ParseMessage(request, sender);
                     }
@@ -408,7 +429,36 @@ class McpServerTest(unittest.TestCase):
         response, = self.responses([self.modern(1)], mode="tavily-boot")
         names = [tool["name"] for tool in response["result"]["tools"]]
         self.assertIn("self.tavily.web_search", names)
+        self.assertNotIn("self.firecrawl.web_search", names)
         self.assertNotIn("self.web_search", names)
+
+    def test_firecrawl_registration_tracks_key(self):
+        name = "self.firecrawl.web_search"
+
+        def search(request_id):
+            return self.call(request_id, name, {"query": "sample"})
+
+        responses = self.responses([
+            self.modern(1), search(2), ":set-firecrawl-key", self.modern(3),
+            search(4), ":clear-firecrawl-key", self.modern(5), search(6),
+        ], mode="firecrawl", expected_count=6)
+        by_id = {reply["id"]: reply for reply in responses}
+        self.assertNotIn(name, [tool["name"] for tool in by_id[1]["result"]["tools"]])
+        self.assert_error(by_id[2], 2, -32602, "Unknown tool: " + name)
+        names = [tool["name"] for tool in by_id[3]["result"]["tools"]]
+        self.assertIn(name, names)
+        self.assertNotIn("self.tavily.web_search", names)
+        self.assertNotIn("fc-host-test", json.dumps(by_id[3]))
+        self.assertEqual(by_id[4]["result"]["content"][0]["text"],
+                         "1. Host Firecrawl result\n   URL: https://example.com/\n   host snippet\n")
+        self.assertNotIn(name, [tool["name"] for tool in by_id[5]["result"]["tools"]])
+        self.assert_error(by_id[6], 6, -32602, "Unknown tool: " + name)
+
+    def test_firecrawl_is_registered_at_boot_with_a_saved_key(self):
+        response, = self.responses([self.modern(1)], mode="firecrawl-boot")
+        names = [tool["name"] for tool in response["result"]["tools"]]
+        self.assertIn("self.firecrawl.web_search", names)
+        self.assertNotIn("self.tavily.web_search", names)
 
     @staticmethod
     def modern(request_id, method="tools/list", params=None, capabilities=None):

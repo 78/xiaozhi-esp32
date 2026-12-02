@@ -384,7 +384,7 @@ SaveResult StorageError(esp_err_t error) {
 
 // The released portal compares the returned value with the edited text.
 // A placeholder lets Clear submit an empty value without disclosing the saved key.
-constexpr char kTavilyKeyPlaceholder[] = "••••••••";
+constexpr char kApiKeyPlaceholder[] = "••••••••";
 constexpr Translation kTavilyTranslations[] = {
     {"zh-CN", "api_key.label", "Tavily API 密钥"},
     {"zh-CN", "api_key.help", "填写密钥以启用 Tavily 搜索，清除密钥即可停用。"},
@@ -393,21 +393,40 @@ constexpr Translation kTavilyTranslations[] = {
     {"zh-TW", "api_key.help", "填寫金鑰以啟用 Tavily 搜尋，清除金鑰即可停用。"},
     {"zh-TW", "api_key.invalid", "請輸入有效的 Tavily API 金鑰，或清空此欄位。"},
 };
+constexpr Translation kFirecrawlTranslations[] = {
+    {"zh-CN", "api_key.label", "Firecrawl API 密钥"},
+    {"zh-CN", "api_key.help", "填写密钥以启用 Firecrawl 搜索，清除密钥即可停用。"},
+    {"zh-CN", "api_key.invalid", "请输入有效的 Firecrawl API 密钥，或清空此字段。"},
+    {"zh-TW", "api_key.label", "Firecrawl API 金鑰"},
+    {"zh-TW", "api_key.help", "填寫金鑰以啟用 Firecrawl 搜尋，清除金鑰即可停用。"},
+    {"zh-TW", "api_key.invalid", "請輸入有效的 Firecrawl API 金鑰，或清空此欄位。"},
+};
 
-SaveResult SaveTavilyKey(const Values& values) {
+SaveResult SaveApiKey(const Values& values, esp_err_t (*save)(const std::string&),
+                      const char* invalid_message) {
     const auto entry = values.find("api_key");
     if (entry == values.end()) {
         return {};
     }
     const auto& key = std::get<std::string>(entry->second);
-    if (key == kTavilyKeyPlaceholder) {
+    if (key == kApiKeyPlaceholder) {
         return {};
     }
-    auto result = McpTools::SaveTavilyApiKey(key);
+    auto result = save(key);
     if (result == ESP_ERR_INVALID_ARG) {
-        return {"api_key", "Enter a valid Tavily API key or clear the field.", "api_key.invalid"};
+        return {"api_key", invalid_message, "api_key.invalid"};
     }
     return StorageError(result);
+}
+
+SaveResult SaveTavilyKey(const Values& values) {
+    return SaveApiKey(values, McpTools::SaveTavilyApiKey,
+                      "Enter a valid Tavily API key or clear the field.");
+}
+
+SaveResult SaveFirecrawlKey(const Values& values) {
+    return SaveApiKey(values, McpTools::SaveFirecrawlApiKey,
+                      "Enter a valid Firecrawl API key or clear the field.");
 }
 
 SaveResult SaveOta(const Values& values) {
@@ -529,8 +548,22 @@ std::vector<wifi_config::Group> MakeXiaozhiPortalSettings() {
          .load =
              [] {
                  const bool configured = McpTools::HasTavilyApiKey();
-                 return Values{{"api_key", std::string(configured ? kTavilyKeyPlaceholder : "")}};
+                 return Values{{"api_key", std::string(configured ? kApiKeyPlaceholder : "")}};
              },
          .save = SaveTavilyKey},
+        {.id = "firecrawl",
+         .title = "Firecrawl",
+         .fields = {{.id = "api_key",
+                     .label = "Firecrawl API Key",
+                     .help = "Enter a key to enable Firecrawl search. Clear the key to disable it.",
+                     .max_length = McpTools::kFirecrawlApiKeyMaxLength,
+                     .clearable = true}},
+         .translations = kFirecrawlTranslations,
+         .load =
+             [] {
+                 const bool configured = McpTools::HasFirecrawlApiKey();
+                 return Values{{"api_key", std::string(configured ? kApiKeyPlaceholder : "")}};
+             },
+         .save = SaveFirecrawlKey},
     };
 }
