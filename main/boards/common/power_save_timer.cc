@@ -1,5 +1,7 @@
 #include "power_save_timer.h"
 #include "application.h"
+#include "board.h"
+#include "display.h"
 #include "settings.h"
 
 #include <esp_log.h>
@@ -59,6 +61,7 @@ void PowerSaveTimer::ApplySettings() {
     const bool sleep_enabled = settings.GetBool("sleep_mode", true);
     int eff_sleep = -1;
     int eff_shutdown = -1;
+    int eff_clock = -1;
     if (sleep_enabled) {
         auto seconds_from_minutes = [](int minutes, int fallback) {
             // Match the portal's contract and validate before multiplying.
@@ -72,11 +75,19 @@ void PowerSaveTimer::ApplySettings() {
             seconds_from_minutes(settings.GetInt("sleep_dim_min", -1), default_seconds_to_sleep_);
         eff_shutdown = seconds_from_minutes(settings.GetInt("sleep_off_min", -1),
                                             default_seconds_to_shutdown_);
+        // Unset means "no clock stage" - the clock is opt-in, so the fallback is -1.
+        eff_clock = seconds_from_minutes(settings.GetInt("clock_min", -1), -1);
     }
-    if (eff_sleep != seconds_to_sleep_ || eff_shutdown != seconds_to_shutdown_) {
-        ESP_LOGI(TAG, "Sleep timers updated: sleep=%d s, shutdown=%d s", eff_sleep, eff_shutdown);
+    if (eff_sleep != seconds_to_sleep_ || eff_shutdown != seconds_to_shutdown_ ||
+        eff_clock != seconds_to_clock_) {
+        ESP_LOGI(TAG, "Sleep timers updated: sleep=%d s, clock=%d s, shutdown=%d s", eff_sleep,
+                 eff_clock, eff_shutdown);
         seconds_to_sleep_ = eff_sleep;
         seconds_to_shutdown_ = eff_shutdown;
+        seconds_to_clock_ = eff_clock;
+    }
+    if (seconds_to_clock_ == -1) {
+        ExitClockMode();
     }
     if (!sleep_enabled) {
         WakeUp();
@@ -152,10 +163,52 @@ void PowerSaveTimer::PowerSaveCheck() {
         }
     }
     // Latch before invoking the callback so it can rearm the request with WakeUp().
+    if (seconds_to_clock_ != -1 && in_sleep_mode_ && !in_clock_mode_ &&
+        ticks_ >= seconds_to_clock_) {
+        ESP_LOGI(TAG, "Entering clock mode");
+        EnterClockMode();
+    }
     if (seconds_to_shutdown_ != -1 && ticks_ >= seconds_to_shutdown_ && on_shutdown_request_ &&
         !shutdown_requested_) {
         shutdown_requested_ = true;
         on_shutdown_request_();
+    }
+}
+
+void PowerSaveTimer::OnEnterClockMode(std::function<void()> callback) {
+    on_enter_clock_mode_ = callback;
+}
+
+void PowerSaveTimer::OnExitClockMode(std::function<void()> callback) {
+    on_exit_clock_mode_ = callback;
+}
+
+// Boards can replace the display handling with OnEnterClockMode/OnExitClockMode;
+// the default keeps the feature working without per-board edits.
+void PowerSaveTimer::EnterClockMode() {
+    in_clock_mode_ = true;
+    if (on_enter_clock_mode_) {
+        on_enter_clock_mode_();
+        return;
+    }
+    auto display = Board::GetInstance().GetDisplay();
+    if (display != nullptr) {
+        display->SetClockMode(true);
+    }
+}
+
+void PowerSaveTimer::ExitClockMode() {
+    if (!in_clock_mode_) {
+        return;
+    }
+    in_clock_mode_ = false;
+    if (on_exit_clock_mode_) {
+        on_exit_clock_mode_();
+        return;
+    }
+    auto display = Board::GetInstance().GetDisplay();
+    if (display != nullptr) {
+        display->SetClockMode(false);
     }
 }
 
@@ -185,6 +238,9 @@ void PowerSaveTimer::ExitSleepMode() {
                 audio_service.EnableWakeWordDetection(true);
             }
         }
+
+        // The clock stage never outlives sleep mode.
+        ExitClockMode();
 
         if (on_exit_sleep_mode_) {
             on_exit_sleep_mode_();
