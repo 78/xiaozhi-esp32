@@ -421,7 +421,7 @@ void LcdDisplay::SetupUI() {
     auto icon_font = lvgl_theme->icon_font()->font();
     auto large_icon_font = lvgl_theme->large_icon_font()->font();
 
-    auto screen = lv_screen_active();
+    auto screen = MainScreen();
     lv_obj_set_style_text_font(screen, text_font, 0);
     lv_obj_set_style_text_color(screen, lvgl_theme->text_color(), 0);
     lv_obj_set_style_bg_color(screen, lvgl_theme->background_color(), 0);
@@ -916,7 +916,7 @@ void LcdDisplay::SetupUI() {
     auto icon_font = lvgl_theme->icon_font()->font();
     auto large_icon_font = lvgl_theme->large_icon_font()->font();
 
-    auto screen = lv_screen_active();
+    auto screen = MainScreen();
     lv_obj_set_style_text_font(screen, text_font, 0);
     lv_obj_set_style_text_color(screen, lvgl_theme->text_color(), 0);
     lv_obj_set_style_bg_color(screen, lvgl_theme->background_color(), 0);
@@ -1299,7 +1299,7 @@ void LcdDisplay::SetTheme(Theme* theme) {
     auto lvgl_theme = static_cast<LvglTheme*>(theme);
 
     // Get the active screen
-    lv_obj_t* screen = lv_screen_active();
+    lv_obj_t* screen = MainScreen();
 
     // Set font
     auto text_font = lvgl_theme->text_font()->font();

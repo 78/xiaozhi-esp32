@@ -15,6 +15,13 @@
 #include "lvgl_theme.h"
 #include "settings.h"
 
+#if defined(CONFIG_LV_FONT_MONTSERRAT_48)
+LV_FONT_DECLARE(lv_font_montserrat_48);
+#endif
+#if defined(CONFIG_LV_FONT_MONTSERRAT_28)
+LV_FONT_DECLARE(lv_font_montserrat_28);
+#endif
+
 #define TAG "Display"
 
 LvglDisplay::LvglDisplay() {
@@ -25,6 +32,12 @@ LvglDisplay::LvglDisplay() {
             [](void* arg) {
                 LvglDisplay* display = static_cast<LvglDisplay*>(arg);
                 DisplayLockGuard lock(display);
+                if (!lock) {
+                    return;
+                }
+                if (display->clock_notify_label_ != nullptr) {
+                    lv_obj_add_flag(display->clock_notify_label_, LV_OBJ_FLAG_HIDDEN);
+                }
                 lv_obj_add_flag(display->notification_label_, LV_OBJ_FLAG_HIDDEN);
                 lv_obj_remove_flag(display->status_label_, LV_OBJ_FLAG_HIDDEN);
             },
@@ -148,6 +161,9 @@ void LvglDisplay::SetStatus(const char* status) {
         ESP_LOGW(TAG, "SetStatus('%s') called before SetupUI() - message will be lost!", status);
     }
     DisplayLockGuard lock(this);
+    if (!lock) {
+        return;
+    }
     if (status_label_ == nullptr) {
         if (setup_ui_called_) {
             ESP_LOGW(TAG,
@@ -174,6 +190,9 @@ void LvglDisplay::ShowNotification(const char* notification, int duration_ms) {
                  notification);
     }
     DisplayLockGuard lock(this);
+    if (!lock) {
+        return;
+    }
     if (notification_label_ == nullptr) {
         if (setup_ui_called_) {
             ESP_LOGW(TAG,
@@ -186,6 +205,12 @@ void LvglDisplay::ShowNotification(const char* notification, int duration_ms) {
     lv_label_set_text(notification_label_, notification);
     lv_obj_remove_flag(notification_label_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(status_label_, LV_OBJ_FLAG_HIDDEN);
+    // Clock stage is active: the main-screen labels are invisible, mirror the
+    // notification onto the clock overlay so the user actually sees it.
+    if (clock_notify_label_ != nullptr) {
+        lv_label_set_text(clock_notify_label_, notification);
+        lv_obj_remove_flag(clock_notify_label_, LV_OBJ_FLAG_HIDDEN);
+    }
 
     esp_timer_stop(notification_timer_);
     ESP_ERROR_CHECK(esp_timer_start_once(notification_timer_, duration_ms * 1000));
@@ -225,9 +250,20 @@ void LvglDisplay::UpdateStatusBar(bool update_all) {
                 char time_str[16];
                 strftime(time_str, sizeof(time_str), "%H:%M", tm_now);
                 SetStatus(time_str);
+                {
+                    DisplayLockGuard clock_lock(this);
+                    if (clock_lock && clock_label_ != nullptr) {
+                        char clock_str[16];
+                        strftime(clock_str, sizeof(clock_str), clock_24h_ ? "%H:%M" : "%I:%M",
+                                 tm_now);
+                        lv_label_set_text(clock_label_, clock_str);
+                    }
+                }
             }
         } else {
-            ESP_LOGW(TAG, "System time not set (tm_year=%d)", tm_now->tm_year);
+            // Not fatal - time is not synced yet; retry on the next tick.
+            ESP_LOGD(TAG, "System time not set (tm_year=%d)", tm_now->tm_year);
+            last_displayed_clock_min_ = -1;
         }
     } else {
         // Reset so the clock re-appears immediately when idle resumes.
@@ -316,6 +352,78 @@ void LvglDisplay::SetPowerSaveMode(bool on) {
         SetChatMessage("system", "");
         SetEmotion("neutral");
     }
+}
+
+void LvglDisplay::SetClockMode(bool on) {
+    if (on) {
+        ShowClockScreen();
+    } else {
+        HideClockScreen();
+    }
+}
+
+// The screen the main UI lives on. Never clock_screen_: HideClockScreen() deletes
+// that object and would take a UI built on it down with it (blank screen after wake).
+lv_obj_t* LvglDisplay::MainScreen() {
+    return pre_clock_screen_ != nullptr ? pre_clock_screen_ : lv_screen_active();
+}
+
+// Full-screen clock for the power save clock stage: dark background, light digits.
+// On transmissive panels the pixels cost nothing - only the (dimmed) backlight
+// does - so this is a look stage, not a power trick by itself.
+void LvglDisplay::ShowClockScreen() {
+    DisplayLockGuard lock(this);
+    if (!lock) {
+        return;
+    }
+    if (clock_screen_ != nullptr) {
+        return;
+    }
+    Settings settings("wifi", false);
+    clock_24h_ = settings.GetBool("clock_24h", true);
+#if defined(CONFIG_LV_FONT_MONTSERRAT_48)
+    const lv_font_t* clock_font = &lv_font_montserrat_48;
+#elif defined(CONFIG_LV_FONT_MONTSERRAT_28)
+    const lv_font_t* clock_font = &lv_font_montserrat_28;
+#else
+    const lv_font_t* clock_font = LV_FONT_DEFAULT;
+#endif
+    pre_clock_screen_ = lv_screen_active();
+    clock_screen_ = lv_obj_create(NULL);
+    lv_obj_remove_flag(clock_screen_, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(clock_screen_, lv_color_black(), 0);
+    clock_label_ = lv_label_create(clock_screen_);
+    lv_obj_set_style_text_color(clock_label_, lv_color_white(), 0);
+    lv_obj_set_style_text_font(clock_label_, clock_font, 0);
+    lv_label_set_text(clock_label_, "--:--");
+    lv_obj_center(clock_label_);
+    // Notification overlay: hidden until ShowNotification() mirrors a message here.
+    clock_notify_label_ = lv_label_create(clock_screen_);
+    lv_obj_set_style_text_color(clock_notify_label_, lv_color_white(), 0);
+    lv_obj_set_width(clock_notify_label_, LV_PCT(90));
+    lv_obj_set_style_text_align(clock_notify_label_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(clock_notify_label_, LV_ALIGN_BOTTOM_MID, 0, -8);
+    lv_obj_add_flag(clock_notify_label_, LV_OBJ_FLAG_HIDDEN);
+    lv_scr_load(clock_screen_);
+    last_displayed_clock_min_ = -1;  // force a redraw on the next status tick
+}
+
+void LvglDisplay::HideClockScreen() {
+    DisplayLockGuard lock(this);
+    if (!lock) {
+        return;
+    }
+    if (clock_screen_ == nullptr) {
+        return;
+    }
+    if (pre_clock_screen_ != nullptr) {
+        lv_scr_load(pre_clock_screen_);
+    }
+    lv_obj_del(clock_screen_);  // also deletes clock_label_/clock_notify_label_
+    clock_screen_ = nullptr;
+    clock_label_ = nullptr;
+    clock_notify_label_ = nullptr;
+    pre_clock_screen_ = nullptr;
 }
 
 bool LvglDisplay::SnapshotToJpeg(std::string& jpeg_data, int quality) {

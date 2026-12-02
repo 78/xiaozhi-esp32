@@ -195,7 +195,7 @@ void OledDisplay::SetupUI_128x64() {
     auto icon_font = lvgl_theme->icon_font()->font();
     auto large_icon_font = lvgl_theme->large_icon_font()->font();
 
-    auto screen = lv_screen_active();
+    auto screen = MainScreen();
     lv_obj_set_style_text_font(screen, text_font, 0);
     lv_obj_set_style_text_color(screen, lv_color_black(), 0);
 
@@ -330,7 +330,7 @@ void OledDisplay::SetupUI_128x32() {
     auto icon_font = lvgl_theme->icon_font()->font();
     auto large_icon_font = lvgl_theme->large_icon_font()->font();
 
-    auto screen = lv_screen_active();
+    auto screen = MainScreen();
     lv_obj_set_style_text_font(screen, text_font, 0);
 
     /* Container */
@@ -440,7 +440,7 @@ void OledDisplay::SetTheme(Theme* theme) {
     auto lvgl_theme = static_cast<LvglTheme*>(theme);
     auto text_font = lvgl_theme->text_font()->font();
 
-    auto screen = lv_screen_active();
+    auto screen = MainScreen();
     lv_obj_set_style_text_font(screen, text_font, 0);
 }
 
