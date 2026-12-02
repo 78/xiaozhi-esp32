@@ -1,47 +1,68 @@
 # Waveshare ESP32-S3-Touch-RLCD-4.2B
 
-[产品页面](https://www.waveshare.net/shop/ESP32-S3-Touch-RLCD-4.2B.htm)
+[ESP32-S3-Touch-RLCD-4.2B](https://www.waveshare.net/shop/ESP32-S3-Touch-RLCD-4.2B.htm)
+is an ESP32-S3 development board with a 4.2-inch reflective monochrome LCD,
+CST836U capacitive touch, dual microphones, and ES8311/ES7210 audio codecs.
+It has 16 MB flash and 8 MB octal PSRAM. The display uses ambient light and
+has no backlight; this firmware uses a 400 x 300 landscape layout.
 
-本适配使用与 ESP32-S3-RLCD-4.2 相同的 ST7305 黑白显示和音频配置，并增加 CST836U 触摸输入。屏幕采用 400 × 300 横屏显示，无背光。
+The board supports voice conversation, voice-controlled speaker volume,
+device-side acoustic echo cancellation (AEC), battery voltage estimation,
+and touch input through LVGL.
 
-## 硬件配置
+## Product image
 
-| 部件 | 配置 |
+[<img src="https://raw.githubusercontent.com/waveshareteam/ESP32-S3-Touch-RLCD-4.2B/main/docs/images/esp32-s3-touch-rlcd-4.2b.png" alt="Waveshare ESP32-S3-Touch-RLCD-4.2B development board" width="360">](https://www.waveshare.net/shop/ESP32-S3-Touch-RLCD-4.2B.htm)
+
+## Hardware configuration
+
+| Component | Configuration |
 | --- | --- |
-| 主控 | ESP32-S3，16 MB Flash、8 MB OPI PSRAM |
-| 屏幕 | ST7305，400 × 300，SPI3；SCLK GPIO11、MOSI GPIO12、CS GPIO40、DC GPIO5、RST GPIO41 |
-| I2C | SDA GPIO13、SCL GPIO14，音频与触摸共用 |
-| 触摸 | CST836U，地址 0x15，400 kHz 轮询，无独立复位和中断引脚 |
-| 音频 | ES8311 + ES7210；MCLK GPIO16、BCLK GPIO9、WS GPIO45、DOUT GPIO8、DIN GPIO10 |
-| 功放 | GPIO46 |
-| BOOT | GPIO0，低电平有效 |
-| 电池采样 | GPIO4，ADC1 通道3，电阻分压比 1:3 |
+| MCU and memory | ESP32-S3, 16 MB flash, 8 MB octal PSRAM |
+| Display | ST7305, 400 x 300 landscape, SPI3; SCLK GPIO11, MOSI GPIO12, CS GPIO40, DC GPIO5, RST GPIO41 |
+| Shared I2C bus | SDA GPIO13, SCL GPIO14; audio codecs and touch controller |
+| Touch | CST836U at 0x15, 400 kHz polling; no reset or interrupt GPIO |
+| Audio | ES8311 + ES7210; MCLK GPIO16, BCLK GPIO9, WS GPIO45, DOUT GPIO8, DIN GPIO10 |
+| Speaker amplifier | GPIO46 |
+| BOOT button | GPIO0, active low |
+| Battery measurement | GPIO4, ADC1 channel 3, 1:3 voltage divider |
 
-## 编译和烧录
+## Build and flash
 
-使用 ESP-IDF 6.0.2 或更新版本，推荐使用项目要求的 ESP-IDF `release/v6.1`。
+Follow the project's ESP-IDF requirements: version 6.0.1 or later, with
+`release/v6.1` recommended. This board has been built and tested with
+ESP-IDF 6.0.2.
 
 ```bash
-python scripts/build.py waveshare/esp32-s3-touch-rlcd-4.2b --name esp32-s3-touch-rlcd-4.2b --language zh-CN
+python scripts/build.py waveshare/esp32-s3-touch-rlcd-4.2b --name esp32-s3-touch-rlcd-4.2b
 idf.py -p PORT flash monitor
 ```
 
-也可以在 `menuconfig` 中选择：
+Add `--language zh-CN` to build Chinese firmware with the standard
+"你好小智" wake word. Language and wake-word selection use the project's
+normal build options.
+
+When using `menuconfig`, select:
 
 ```text
 Xiaozhi Assistant -> Board Type -> Waveshare ESP32-S3-Touch-RLCD-4.2B
 ```
 
-中文构建通过标准构建流程选择“你好小智”唤醒词。首次烧录时请同时烧录构建生成的模型资源，避免仅更新应用固件导致唤醒模型缺失。
+For the first flash, use `idf.py flash` to write all generated partitions,
+including the model assets. The generated `build/merged-binary.bin` can
+also be flashed at address `0x0`.
 
-## 操作说明
+## Controls
 
-- 语音对话和语音调节音量使用小智的标准功能。
-- BOOT 单击切换对话状态；在启动阶段单击进入 Wi-Fi 配网。
-- 开启设备端 AEC 时，在空闲状态双击 BOOT 可切换 AEC。
-- 可通过语音请求重新配网，对应工具为 `self.disp.network`。
-- CST836U 已注册为 LVGL 输入设备，沿用出厂 BSP 的读取方式和坐标校正。驱动最多读取两个触点，当前标准界面使用指针输入，未增加点击对话或自定义手势操作。
-- 默认使用表情和字幕布局。切换到微信聊天布局后，可滑动查看超出显示区域的聊天内容。
-- 电池图标沿用原 RLCD 的 ADC 电压估算，不提供充电状态或电池是否接入的检测。
+- **Voice:** use the standard voice conversation and speaker-volume controls.
+- **BOOT, single click:** toggle the chat state; during startup, enter Wi-Fi provisioning.
+- **BOOT, double click while idle:** toggle device-side AEC when it is enabled in the build.
+- **Wi-Fi:** ask the assistant to enter Wi-Fi provisioning using the board's `self.disp.network` tool.
+- **Touch:** CST836U is registered as an LVGL pointer input device. The driver
+  reads up to two contacts. In the WeChat-style chat layout, swipe to scroll
+  overflowing messages. The default emoji/subtitle layout has no dedicated
+  touch actions.
+- **Battery:** the battery level is estimated from ADC voltage; charging state
+  and battery presence are not detected.
 
-此型号使用独立的板型标识 `esp32-s3-touch-rlcd-4.2b`。
+The firmware uses the dedicated board identity `esp32-s3-touch-rlcd-4.2b`.
