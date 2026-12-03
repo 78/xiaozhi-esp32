@@ -176,6 +176,53 @@ int main() {
     auto read_clip_overflow = ReadJsonClipped(clip_overflow, 50, 50);
     cJSON_AddBoolToObject(out, "clip_overflow_is_error", !read_clip_overflow);
 
+    // ReadJsonClipped: a surrogate pair escape is kept or dropped as one unit,
+    // also when a read ends between or inside its two escapes. 2042 bytes plus
+    // the 12-byte pair passes the 2048-byte limit; 2036 plus the pair fits.
+    std::string pair_head = "{\"d\":\"" + Repeat("a", 1018);
+    StubHttp pair_drop;
+    pair_drop.chunks = {pair_head, Repeat("a", 1024), "\\uD83D", "\\uDE00\"}"};
+    auto read_pair_drop =
+        ReadJsonClipped(pair_drop, kMaxWebSearchResponseBytes, kMaxWebSearchStringBytes);
+    cJSON_AddStringToObject(out, "pair_drop", read_pair_drop ? read_pair_drop->c_str() : "<err>");
+    cJSON* pair_drop_json = read_pair_drop ? cJSON_Parse(read_pair_drop->c_str()) : nullptr;
+    cJSON_AddBoolToObject(out, "pair_drop_parses", pair_drop_json != nullptr);
+    cJSON_Delete(pair_drop_json);
+
+    StubHttp pair_keep;
+    pair_keep.chunks = {pair_head, Repeat("a", 1018) + "\\uD8", "3D\\uDE", "00\"}"};
+    auto read_pair_keep =
+        ReadJsonClipped(pair_keep, kMaxWebSearchResponseBytes, kMaxWebSearchStringBytes);
+    cJSON_AddStringToObject(out, "pair_keep", read_pair_keep ? read_pair_keep->c_str() : "<err>");
+
+    // Lone surrogate escapes are dropped, one byte per read.
+    StubHttp lone;
+    std::string lone_json =
+        "{\"d\":\"x\\uD83Dy\",\"e\":\"\\uD83D\",\"f\":\"\\uDE00z\","
+        "\"g\":\"\\uD83D\\u0041\\uD83D\\n\\uD83D\\uD83D\\uDE00\"}";
+    for (char ch : lone_json) {
+        lone.chunks.push_back(std::string(1, ch));
+    }
+    auto read_lone = ReadJsonClipped(lone, 200, 64);
+    cJSON_AddStringToObject(out, "lone", read_lone ? read_lone->c_str() : "<err>");
+    cJSON* lone_json_parsed = read_lone ? cJSON_Parse(read_lone->c_str()) : nullptr;
+    cJSON_AddBoolToObject(out, "lone_parses", lone_json_parsed != nullptr);
+    cJSON_Delete(lone_json_parsed);
+
+    // The string limit never cuts inside an escape, and a body that ends
+    // inside an escape keeps none of it.
+    StubHttp escape_limit;
+    escape_limit.chunks = {
+        "{\"a\":\"abcdef\\u00e9\",\"b\":\"\\uD83D\\uDE00\",\"c\":\"x\\u00e9\"}"};
+    auto read_escape_limit = ReadJsonClipped(escape_limit, 200, 11);
+    cJSON_AddStringToObject(out, "escape_limit",
+                            read_escape_limit ? read_escape_limit->c_str() : "<err>");
+
+    StubHttp escape_end;
+    escape_end.chunks = {"{\"d\":\"ab\\uD8"};
+    auto read_escape_end = ReadJsonClipped(escape_end, 200, 64);
+    cJSON_AddStringToObject(out, "escape_end", read_escape_end ? read_escape_end->c_str() : "<err>");
+
     // FormatFirecrawlSearchResults: parse error, missing data, web results.
     auto firecrawl_error = FormatFirecrawlSearchResults("not json {", "nothing");
     cJSON_AddBoolToObject(out, "firecrawl_parse_is_error", !firecrawl_error);
@@ -297,6 +344,16 @@ class WebSearchFormatTest(unittest.TestCase):
         self.assertEqual(json.loads(r["clip_short"]), {"a": "short", "b": '"q"'})
         self.assertEqual(r["clip_big_len"], len('{"d":""}') + 50)
         self.assertTrue(r["clip_overflow_is_error"])
+
+    def test_read_json_clipped_surrogate_pairs(self):
+        r = self.results
+        self.assertTrue(r["pair_drop_parses"])
+        self.assertEqual(json.loads(r["pair_drop"]), {"d": "a" * 2042})
+        self.assertEqual(json.loads(r["pair_keep"]), {"d": "a" * 2036 + "\U0001F600"})
+        self.assertTrue(r["lone_parses"])
+        self.assertEqual(json.loads(r["lone"]), {"d": "xy", "e": "", "f": "z", "g": "A\n\U0001F600"})
+        self.assertEqual(json.loads(r["escape_limit"]), {"a": "abcdef", "b": "", "c": "x\u00e9"})
+        self.assertEqual(r["escape_end"], '{"d":"ab')
 
     def test_firecrawl_results(self):
         r = self.results
