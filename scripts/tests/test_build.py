@@ -1059,6 +1059,23 @@ class BuildOptionTests(unittest.TestCase):
                 self.assertEqual(model, expected)
                 self.assertIn(f"CONFIG_SR_WN_{expected.upper()}=y", options)
 
+    def test_wn10_model_names_are_accepted(self):
+        model, options, symbols = build._wake_word_sdkconfig_options(
+            "wn10_ru_privetesp",
+            "esp32s3",
+        )
+        self.assertEqual(model, "wn10_ru_privetesp")
+        self.assertIn("CONFIG_USE_AFE_WAKE_WORD=y", options)
+        self.assertIn("CONFIG_SR_WN_WN10_RU_PRIVETESP=y", options)
+        self.assertEqual(
+            symbols,
+            ["CONFIG_USE_AFE_WAKE_WORD", "CONFIG_SR_WN_WN10_RU_PRIVETESP"],
+        )
+        with self.assertRaisesRegex(ValueError, "WakeNet9s"):
+            build._wake_word_sdkconfig_options("wn10_ru_privetesp", "esp32c5")
+        with self.assertRaisesRegex(ValueError, "Invalid wake word"):
+            build._wake_word_sdkconfig_options("wn11_ru_privetesp", "esp32s3")
+
     def test_wake_word_disabled_selects_no_model(self):
         model, options, symbols = build._wake_word_sdkconfig_options(
             "disabled",
