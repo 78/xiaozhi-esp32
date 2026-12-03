@@ -2,6 +2,7 @@
 #define WEB_SEARCH_FORMAT_H_
 
 #include <cstddef>
+#include <cstdlib>
 #include <expected>
 #include <string>
 
@@ -55,7 +56,9 @@ std::expected<std::string, std::string> ReadBounded(HttpT& http, size_t max_byte
 // Read a JSON response body like ReadBounded, but keep at most
 // max_string_bytes of every string value. Long values are cut while streaming,
 // on a UTF-8 character or escape sequence boundary, so long page text neither
-// counts against max_bytes nor needs heap.
+// counts against max_bytes nor needs heap. A UTF-16 surrogate pair escape is
+// kept or dropped as one unit, and a lone surrogate escape is dropped, so the
+// kept body still parses.
 template <typename HttpT>
 std::expected<std::string, std::string> ReadJsonClipped(HttpT& http, size_t max_bytes,
                                                         size_t max_string_bytes) {
@@ -63,9 +66,31 @@ std::expected<std::string, std::string> ReadJsonClipped(HttpT& http, size_t max_
     char buffer[1024];
     bool in_string = false;
     bool clipping = false;
-    bool after_backslash = false;
-    size_t hex_left = 0;
     size_t kept = 0;
+    // Escape sequence being read. It starts with a held high surrogate while
+    // the next escape decides whether that surrogate has a pair.
+    std::string escape;
+    auto overflow = [&]() -> std::expected<std::string, std::string> {
+        return std::unexpected("Response body exceeds " + std::to_string(max_bytes) + " bytes");
+    };
+    auto keep = [&](const std::string& text) {
+        clipping = clipping || kept + text.size() > max_string_bytes;
+        if (clipping) {
+            return true;
+        }
+        if (body.size() + text.size() > max_bytes) {
+            return false;
+        }
+        body += text;
+        kept += text.size();
+        return true;
+    };
+    auto escape_code = [&](size_t offset) {
+        return static_cast<unsigned>(
+            std::strtoul(escape.substr(offset + 2, 4).c_str(), nullptr, 16));
+    };
+    auto is_high = [](unsigned code) { return code >= 0xD800 && code <= 0xDBFF; };
+    auto is_low = [](unsigned code) { return code >= 0xDC00 && code <= 0xDFFF; };
     while (true) {
         auto read = http.Read(buffer, sizeof(buffer));
         if (!read) {
@@ -75,32 +100,65 @@ std::expected<std::string, std::string> ReadJsonClipped(HttpT& http, size_t max_
             return body;
         }
         for (int i = 0; i < *read; i++) {
-            const auto c = static_cast<unsigned char>(buffer[i]);
+            const char c = buffer[i];
+            const auto byte = static_cast<unsigned char>(c);
             if (!in_string) {
                 in_string = c == '"';
                 clipping = false;
                 kept = 0;
-            } else if (after_backslash) {
-                after_backslash = false;
-                hex_left = c == 'u' ? 4 : 0;
-            } else if (hex_left > 0) {
-                hex_left--;
-            } else if (c == '"') {
+                if (body.size() >= max_bytes) {
+                    return overflow();
+                }
+                body.push_back(c);
+                continue;
+            }
+            if (escape.size() == 6 && c != '\\') {
+                escape.clear();
+            } else if (!escape.empty() || c == '\\') {
+                escape.push_back(c);
+                while (escape.size() >= 2) {
+                    if (escape[1] != 'u') {
+                        if (!keep(escape)) {
+                            return overflow();
+                        }
+                        escape.clear();
+                    } else if (escape.size() < 6) {
+                        break;
+                    } else if (is_high(escape_code(0))) {
+                        if (escape.size() < 12 && (escape.size() < 8 || escape[7] == 'u')) {
+                            break;
+                        }
+                        if (escape.size() == 12 && is_low(escape_code(6))) {
+                            if (!keep(escape)) {
+                                return overflow();
+                            }
+                            escape.clear();
+                        } else {
+                            escape.erase(0, 6);
+                        }
+                    } else {
+                        if (!is_low(escape_code(0)) && !keep(escape)) {
+                            return overflow();
+                        }
+                        escape.clear();
+                    }
+                }
+                continue;
+            }
+            if (c == '"') {
                 in_string = false;
-            } else if ((c & 0xC0) != 0x80) {
-                const size_t unit = c == '\\' ? 6 : c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+            } else if ((byte & 0xC0) != 0x80) {
+                const size_t unit = byte < 0x80 ? 1 : byte < 0xE0 ? 2 : byte < 0xF0 ? 3 : 4;
                 clipping = clipping || kept + unit > max_string_bytes;
-                after_backslash = c == '\\';
             }
             if (in_string && clipping) {
                 continue;
             }
             if (body.size() >= max_bytes) {
-                return std::unexpected("Response body exceeds " + std::to_string(max_bytes) +
-                                       " bytes");
+                return overflow();
             }
-            body.push_back(static_cast<char>(c));
-            if (in_string && c != '"') {
+            body.push_back(c);
+            if (in_string) {
                 kept++;
             }
         }
