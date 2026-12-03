@@ -94,11 +94,12 @@ class McpServerTest(unittest.TestCase):
                 #include "esp_err.h"
                 using nvs_handle_t = unsigned;
                 constexpr int NVS_READONLY = 0, NVS_READWRITE = 1;
-                inline std::string saved_tavily_key, saved_firecrawl_key;
+                inline std::string saved_tavily_key, saved_firecrawl_key, saved_specstream_key;
                 inline std::string& SavedKey(std::string_view key) {
                     if (key.size() > 15) std::abort();  // NVS_KEY_NAME_MAX_SIZE - 1
                     if (key == "tavily_api_key") return saved_tavily_key;
                     if (key == "firecrawl_key") return saved_firecrawl_key;
+                    if (key == "specstream_key") return saved_specstream_key;
                     std::abort();
                 }
                 inline int nvs_open(const char*, int, nvs_handle_t* nvs) {
@@ -157,11 +158,20 @@ class McpServerTest(unittest.TestCase):
                             url == "https://api.firecrawl.dev/v2/search" &&
                             authorization == "Bearer fc-host-test" &&
                             body.find("\"origin\":\"xiaozhi-esp32\"") != std::string::npos;
-                        if (method != "POST" || !(tavily || firecrawl) ||
+                        const bool specstream =
+                            url == "https://api.specstream.ai/v1/web-search" &&
+                            authorization == "Bearer ss-host-test" &&
+                            body.find("\"q\":\"sample\"") != std::string::npos &&
+                            body.find("\"speed\":\"fast\"") != std::string::npos;
+                        if (method != "POST" || !(tavily || firecrawl || specstream) ||
                             body.find("tvly-host-test") != std::string::npos ||
                             body.find("fc-host-test") != std::string::npos ||
-                            body.find("\"query\":\"sample\"") == std::string::npos) std::abort();
-                        sample = firecrawl ? kFirecrawlSample : kTavilySample;
+                            body.find("ss-host-test") != std::string::npos ||
+                            (!specstream &&
+                             body.find("\"query\":\"sample\"") == std::string::npos)) std::abort();
+                        sample = specstream ? kSpecStreamSample
+                                 : firecrawl ? kFirecrawlSample
+                                             : kTavilySample;
                         return {};
                     }
                     NetworkResult<int> Read(char* buffer, size_t size) {
@@ -179,6 +189,10 @@ class McpServerTest(unittest.TestCase):
                     static constexpr std::string_view kFirecrawlSample =
                         R"({"success":true,"data":{"web":[{"title":"Host Firecrawl result",)"
                         R"("url":"https://example.com/","description":"host snippet"}]}})";
+                    static constexpr std::string_view kSpecStreamSample =
+                        R"({"data":{"request_id":"r","query":"sample","sources":[{"title":)"
+                        R"("Host SpecStream result","url":"https://example.org/",)"
+                        R"("snippet":"host snippet"}],"took_ms":1,"price_usd":0.001}})";
                     std::string_view sample;
                     bool read = false;
                     std::string authorization, body;
@@ -290,9 +304,10 @@ class McpServerTest(unittest.TestCase):
                         [](const PropertyList&) -> ToolResult { return true; });
                 }
                 if (mode == "tavily" || mode == "tavily-boot" || mode == "firecrawl" ||
-                    mode == "firecrawl-boot") {
+                    mode == "firecrawl-boot" || mode == "specstream" || mode == "specstream-boot") {
                     if (mode == "tavily-boot") saved_tavily_key = "tvly-host-test";
                     if (mode == "firecrawl-boot") saved_firecrawl_key = "fc-host-test";
+                    if (mode == "specstream-boot") saved_specstream_key = "ss-host-test";
                     server.AddCommonTools();
                 }
                 McpServer::ResponseSender sender;
@@ -309,6 +324,11 @@ class McpServerTest(unittest.TestCase):
                     } else if (request == ":set-firecrawl-key" || request == ":clear-firecrawl-key") {
                         if (McpTools::SaveFirecrawlApiKey(
                                 request == ":set-firecrawl-key" ? "fc-host-test" : "") != ESP_OK)
+                            std::abort();
+                    } else if (request == ":set-specstream-key" ||
+                               request == ":clear-specstream-key") {
+                        if (McpTools::SaveSpecStreamApiKey(
+                                request == ":set-specstream-key" ? "ss-host-test" : "") != ESP_OK)
                             std::abort();
                     } else {
                         server.ParseMessage(request, sender);
@@ -458,6 +478,34 @@ class McpServerTest(unittest.TestCase):
         response, = self.responses([self.modern(1)], mode="firecrawl-boot")
         names = [tool["name"] for tool in response["result"]["tools"]]
         self.assertIn("self.firecrawl.web_search", names)
+        self.assertNotIn("self.tavily.web_search", names)
+
+    def test_specstream_registration_tracks_key(self):
+        name = "self.specstream.web_search"
+
+        def search(request_id):
+            return self.call(request_id, name, {"query": "sample"})
+
+        responses = self.responses([
+            self.modern(1), search(2), ":set-specstream-key", self.modern(3),
+            search(4), ":clear-specstream-key", self.modern(5), search(6),
+        ], mode="specstream", expected_count=6)
+        by_id = {reply["id"]: reply for reply in responses}
+        self.assertNotIn(name, [tool["name"] for tool in by_id[1]["result"]["tools"]])
+        self.assert_error(by_id[2], 2, -32602, "Unknown tool: " + name)
+        names = [tool["name"] for tool in by_id[3]["result"]["tools"]]
+        self.assertIn(name, names)
+        self.assertNotIn("self.firecrawl.web_search", names)
+        self.assertNotIn("ss-host-test", json.dumps(by_id[3]))
+        self.assertEqual(by_id[4]["result"]["content"][0]["text"],
+                         "1. Host SpecStream result\n   URL: https://example.org/\n   host snippet\n")
+        self.assertNotIn(name, [tool["name"] for tool in by_id[5]["result"]["tools"]])
+        self.assert_error(by_id[6], 6, -32602, "Unknown tool: " + name)
+
+    def test_specstream_is_registered_at_boot_with_a_saved_key(self):
+        response, = self.responses([self.modern(1)], mode="specstream-boot")
+        names = [tool["name"] for tool in response["result"]["tools"]]
+        self.assertIn("self.specstream.web_search", names)
         self.assertNotIn("self.tavily.web_search", names)
 
     @staticmethod
