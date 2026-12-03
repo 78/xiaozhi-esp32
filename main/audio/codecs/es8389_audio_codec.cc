@@ -10,7 +10,7 @@ Es8389AudioCodec::Es8389AudioCodec(void* i2c_master_handle, i2c_port_t i2c_port,
     bool input_reference, float input_gain, float reference_gain) {
     duplex_ = true; // 是否双工
     input_reference_ = input_reference; // 是否使用参考输入，实现回声消除
-    input_channels_ = input_channels_; // 输入通道数
+    input_channels_ = input_channels; // 输入通道数
     if(input_reference_) {
         input_channels_ += 1;
     }
