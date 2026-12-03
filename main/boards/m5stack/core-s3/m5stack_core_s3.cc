@@ -367,7 +367,9 @@ public:
     }
 
     virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
-        static bool last_discharging = false;
+        // -1 makes the first reading apply too, so a board booted on USB power turns the
+        // power-save timer off instead of dimming and powering itself off.
+        static int last_discharging = -1;
         charging = pmic_->IsCharging();
         discharging = pmic_->IsDischarging();
         if (discharging != last_discharging) {
