@@ -5,6 +5,7 @@
 #include <nvs.h>
 
 #include <algorithm>
+#include <cstring>
 #include <iterator>
 
 #include "application.h"
@@ -22,43 +23,54 @@ namespace {
 
 constexpr char kTavilyToolName[] = "self.tavily.web_search";
 constexpr char kTavilyApiKeyNvsKey[] = "tavily_api_key";
+constexpr char kFirecrawlToolName[] = "self.firecrawl.web_search";
+constexpr char kFirecrawlApiKeyNvsKey[] = "firecrawl_key";
 
-bool IsValidTavilyApiKey(std::string_view key) {
-    return key.size() <= McpTools::kTavilyApiKeyMaxLength &&
+bool IsValidApiKey(std::string_view key, std::size_t max_length) {
+    return key.size() <= max_length &&
            std::all_of(key.begin(), key.end(), [](unsigned char c) { return c > ' ' && c < 0x7f; });
 }
 
-std::string LoadTavilyApiKey() {
+std::string LoadApiKey(const char* nvs_key, std::size_t max_length) {
     nvs_handle_t nvs;
     if (nvs_open("wifi", NVS_READONLY, &nvs) != ESP_OK) {
         return {};
     }
-    char key[McpTools::kTavilyApiKeyMaxLength + 1] = {};
-    std::size_t size = sizeof(key);
-    auto error = nvs_get_str(nvs, kTavilyApiKeyNvsKey, key, &size);
+    std::string key(max_length + 1, '\0');
+    std::size_t size = key.size();
+    auto error = nvs_get_str(nvs, nvs_key, key.data(), &size);
     nvs_close(nvs);
-    return error == ESP_OK && IsValidTavilyApiKey(key) ? key : "";
+    key.resize(error == ESP_OK ? std::strlen(key.c_str()) : 0);
+    return IsValidApiKey(key, max_length) ? key : "";
 }
 
-ToolResult SearchTavily(const PropertyList& properties) {
-    auto key = LoadTavilyApiKey();
-    if (key.empty()) {
-        return std::unexpected("Tavily API key has been cleared");
+esp_err_t StoreApiKey(const char* nvs_key, const std::string& key) {
+    nvs_handle_t nvs;
+    auto result = nvs_open("wifi", NVS_READWRITE, &nvs);
+    if (result != ESP_OK) {
+        return result;
     }
-    auto query = properties["query"].value<std::string>();
-    if (query.find_first_not_of(" \t\r\n") == std::string::npos) {
-        return std::unexpected("Enter a search query");
+    if (!key.empty()) {
+        result = nvs_set_str(nvs, nvs_key, key.c_str());
+    } else {
+        result = nvs_erase_key(nvs, nvs_key);
+        if (result == ESP_ERR_NVS_NOT_FOUND) {
+            result = ESP_OK;
+        }
     }
+    if (result == ESP_OK) {
+        result = nvs_commit(nvs);
+    }
+    nvs_close(nvs);
+    return result;
+}
 
-    CJsonUniquePtr request(cJSON_CreateObject());
-    if (!request || !cJSON_AddStringToObject(request.get(), "query", query.c_str()) ||
-        !cJSON_AddNumberToObject(request.get(), "max_results", 3) ||
-        !cJSON_AddBoolToObject(request.get(), "include_answer", true)) {
-        return std::unexpected("Could not create Tavily request");
-    }
-    CJsonStringUniquePtr body(cJSON_PrintUnformatted(request.get()));
+std::expected<std::string, std::string> PostSearch(const std::string& provider, const char* url,
+                                                   const std::string& key, cJSON* request,
+                                                   bool clip_strings) {
+    CJsonStringUniquePtr body(cJSON_PrintUnformatted(request));
     if (!body) {
-        return std::unexpected("Could not encode Tavily request");
+        return std::unexpected("Could not encode " + provider + " request");
     }
 
     auto network = Board::GetInstance().GetNetwork();
@@ -70,23 +82,80 @@ ToolResult SearchTavily(const PropertyList& properties) {
     http->SetHeader("Content-Type", "application/json");
     http->SetHeader("Authorization", "Bearer " + key);
     http->SetContent(std::string(body.get()));
-    if (auto opened = http->Open("POST", "https://api.tavily.com/search"); !opened) {
-        return std::unexpected("Could not connect to Tavily: " + opened.error().ToString());
+    if (auto opened = http->Open("POST", url); !opened) {
+        return std::unexpected("Could not connect to " + provider + ": " +
+                               opened.error().ToString());
     }
 
     auto status = http->GetStatusCode();
     if (!status) {
-        return std::unexpected("Could not read Tavily status: " + status.error().ToString());
+        return std::unexpected("Could not read " + provider +
+                               " status: " + status.error().ToString());
     }
     if (*status != 200) {
-        return std::unexpected("Tavily returned HTTP " + std::to_string(*status));
+        return std::unexpected(provider + " returned HTTP " + std::to_string(*status));
     }
-    auto response = ReadBounded(*http, kMaxWebSearchResponseBytes);
+    auto response =
+        clip_strings ? ReadJsonClipped(*http, kMaxWebSearchResponseBytes, kMaxWebSearchStringBytes)
+                     : ReadBounded(*http, kMaxWebSearchResponseBytes);
     http->Close();
+    return response;
+}
+
+bool HasSearchQuery(const std::string& query) {
+    return query.find_first_not_of(" \t\r\n") != std::string::npos;
+}
+
+ToolResult SearchTavily(const PropertyList& properties) {
+    auto key = LoadApiKey(kTavilyApiKeyNvsKey, McpTools::kTavilyApiKeyMaxLength);
+    if (key.empty()) {
+        return std::unexpected("Tavily API key has been cleared");
+    }
+    auto query = properties["query"].value<std::string>();
+    if (!HasSearchQuery(query)) {
+        return std::unexpected("Enter a search query");
+    }
+
+    CJsonUniquePtr request(cJSON_CreateObject());
+    if (!request || !cJSON_AddStringToObject(request.get(), "query", query.c_str()) ||
+        !cJSON_AddNumberToObject(request.get(), "max_results", 3) ||
+        !cJSON_AddBoolToObject(request.get(), "include_answer", true)) {
+        return std::unexpected("Could not create Tavily request");
+    }
+    auto response =
+        PostSearch("Tavily", "https://api.tavily.com/search", key, request.get(), false);
     if (!response) {
         return std::unexpected(std::move(response.error()));
     }
     auto result = FormatWebSearchResults(*response, query);
+    if (!result) {
+        return std::unexpected(std::move(result.error()));
+    }
+    return std::move(*result);
+}
+
+ToolResult SearchFirecrawl(const PropertyList& properties) {
+    auto key = LoadApiKey(kFirecrawlApiKeyNvsKey, McpTools::kFirecrawlApiKeyMaxLength);
+    if (key.empty()) {
+        return std::unexpected("Firecrawl API key has been cleared");
+    }
+    auto query = properties["query"].value<std::string>();
+    if (!HasSearchQuery(query)) {
+        return std::unexpected("Enter a search query");
+    }
+
+    CJsonUniquePtr request(cJSON_CreateObject());
+    if (!request || !cJSON_AddStringToObject(request.get(), "query", query.c_str()) ||
+        !cJSON_AddNumberToObject(request.get(), "limit", 3) ||
+        !cJSON_AddStringToObject(request.get(), "origin", "xiaozhi-esp32")) {
+        return std::unexpected("Could not create Firecrawl request");
+    }
+    auto response =
+        PostSearch("Firecrawl", "https://api.firecrawl.dev/v2/search", key, request.get(), true);
+    if (!response) {
+        return std::unexpected(std::move(response.error()));
+    }
+    auto result = FormatFirecrawlSearchResults(*response, query);
     if (!result) {
         return std::unexpected(std::move(result.error()));
     }
@@ -105,35 +174,50 @@ void SetTavilyToolEnabled(McpServer& server, bool enabled) {
         PropertyList({Property("query", kPropertyTypeString).SetMaxLength(400)}), SearchTavily);
 }
 
+void SetFirecrawlToolEnabled(McpServer& server, bool enabled) {
+    if (!enabled) {
+        server.RemoveTool(kFirecrawlToolName);
+        return;
+    }
+    server.AddTool(kFirecrawlToolName,
+                   "Search the web from this device using the configured Firecrawl account. "
+                   "Provide a concise search query. Returns source URLs with snippets.",
+                   PropertyList({Property("query", kPropertyTypeString).SetMaxLength(400)}),
+                   SearchFirecrawl);
+}
+
 }  // namespace
 
-bool McpTools::HasTavilyApiKey() { return !LoadTavilyApiKey().empty(); }
+bool McpTools::HasTavilyApiKey() {
+    return !LoadApiKey(kTavilyApiKeyNvsKey, kTavilyApiKeyMaxLength).empty();
+}
 
 esp_err_t McpTools::SaveTavilyApiKey(const std::string& key) {
-    if (!IsValidTavilyApiKey(key)) {
+    if (!IsValidApiKey(key, kTavilyApiKeyMaxLength)) {
         return ESP_ERR_INVALID_ARG;
     }
     const bool was_configured = HasTavilyApiKey();
     const bool configured = !key.empty();
-    nvs_handle_t nvs;
-    auto result = nvs_open("wifi", NVS_READWRITE, &nvs);
-    if (result != ESP_OK) {
-        return result;
-    }
-    if (configured) {
-        result = nvs_set_str(nvs, kTavilyApiKeyNvsKey, key.c_str());
-    } else {
-        result = nvs_erase_key(nvs, kTavilyApiKeyNvsKey);
-        if (result == ESP_ERR_NVS_NOT_FOUND) {
-            result = ESP_OK;
-        }
-    }
-    if (result == ESP_OK) {
-        result = nvs_commit(nvs);
-    }
-    nvs_close(nvs);
+    auto result = StoreApiKey(kTavilyApiKeyNvsKey, key);
     if (result == ESP_OK && was_configured != configured) {
         SetTavilyToolEnabled(McpServer::GetInstance(), configured);
+    }
+    return result;
+}
+
+bool McpTools::HasFirecrawlApiKey() {
+    return !LoadApiKey(kFirecrawlApiKeyNvsKey, kFirecrawlApiKeyMaxLength).empty();
+}
+
+esp_err_t McpTools::SaveFirecrawlApiKey(const std::string& key) {
+    if (!IsValidApiKey(key, kFirecrawlApiKeyMaxLength)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const bool was_configured = HasFirecrawlApiKey();
+    const bool configured = !key.empty();
+    auto result = StoreApiKey(kFirecrawlApiKeyNvsKey, key);
+    if (result == ESP_OK && was_configured != configured) {
+        SetFirecrawlToolEnabled(McpServer::GetInstance(), configured);
     }
     return result;
 }
@@ -244,6 +328,9 @@ void McpServer::AddCommonTools() {
 
     if (McpTools::HasTavilyApiKey()) {
         SetTavilyToolEnabled(*this, true);
+    }
+    if (McpTools::HasFirecrawlApiKey()) {
+        SetFirecrawlToolEnabled(*this, true);
     }
 
     // Restore the original tools list to the end of the tools list
