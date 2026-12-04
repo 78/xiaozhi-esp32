@@ -69,6 +69,7 @@ class StartupWakeWordHintTests(unittest.TestCase):
             #define ESP_LOGW(...) ((void)0)
             #define ESP_LOGE(...) ((void)0)
             #define ESP_ERROR_CHECK(call) assert((call) == 0)
+            #define CONFIG_WAKE_WORD_DISPLAY_NAME ""
             constexpr uint32_t MAIN_EVENT_STATE_CHANGED = 1 << 12;
             constexpr uint32_t MAIN_EVENT_STARTUP_HINT_TIMEOUT = 1 << 14;
             uint32_t xEventGroupGetBits(const uint32_t* events) { return *events; }
@@ -232,6 +233,116 @@ class StartupWakeWordHintTests(unittest.TestCase):
         '''
         driver = textwrap.dedent(platform).replace("ENGLISH_TEMPLATE", json.dumps(english, ensure_ascii=False))
         driver += method + hide + textwrap.dedent(checks).replace("CHINESE_TEMPLATE", json.dumps(chinese, ensure_ascii=False))
+        self.compile_and_run(driver)
+
+    def test_startup_hint_prefers_the_configured_display_name(self):
+        locales = ROOT / "main/assets/locales"
+        english = json.loads((locales / "en-US/language.json").read_text())["strings"]["WAKE_WORD_HINT"]
+        method = definition(
+            (ROOT / "main/application.cc").read_text(),
+            "void Application::ShowStartupWakeWordHint()",
+        )
+        platform = r'''
+            #include <algorithm>
+            #include <cassert>
+            #include <cstdint>
+            #include <memory>
+            #include <string>
+            #include <utility>
+            #include <vector>
+            #define TAG "HostApplication"
+            #define ESP_LOGI(...) ((void)0)
+            #define ESP_LOGW(...) ((void)0)
+            #define ESP_LOGE(...) ((void)0)
+            #define ESP_ERROR_CHECK(call) assert((call) == 0)
+            #define CONFIG_WAKE_WORD_DISPLAY_NAME "Привет, Бипс"
+            constexpr uint32_t MAIN_EVENT_STATE_CHANGED = 1 << 12;
+            constexpr uint32_t MAIN_EVENT_STARTUP_HINT_TIMEOUT = 1 << 14;
+            uint32_t xEventGroupGetBits(const uint32_t* events) { return *events; }
+            void xEventGroupSetBits(uint32_t* events, uint32_t bits) { *events |= bits; }
+            constexpr int ESP_TIMER_TASK = 0;
+            struct esp_timer_create_args_t {
+                void (*callback)(void*);
+                void* arg;
+                int dispatch_method;
+                const char* name;
+                bool skip_unhandled_events;
+            };
+            struct Timer {
+                esp_timer_create_args_t args;
+                int64_t deadline = 0;
+                bool active = false;
+            };
+            using esp_timer_handle_t = Timer*;
+            std::vector<std::unique_ptr<Timer>> timers;
+            int64_t now = 0;
+            int esp_timer_create(const esp_timer_create_args_t* args, esp_timer_handle_t* handle) {
+                timers.push_back(std::make_unique<Timer>(Timer{*args}));
+                *handle = timers.back().get();
+                return 0;
+            }
+            int esp_timer_start_once(esp_timer_handle_t handle, int64_t delay) {
+                handle->active = true;
+                handle->deadline = now + delay;
+                return 0;
+            }
+            enum DeviceState { kDeviceStateIdle, kDeviceStateListening };
+            namespace Lang::Strings { const char* WAKE_WORD_HINT = ENGLISH_TEMPLATE; }
+            class AudioService {
+            public:
+                bool running = true;
+                std::vector<std::string> words = {"privetespru"};
+                bool IsWakeWordRunning() const { return running; }
+                std::vector<std::string> GetWakeWords() const { return words; }
+            };
+            class Display {
+            public:
+                std::string status = "Standby";
+                std::vector<std::pair<std::string, std::string>> messages;
+                void SetChatMessage(const char* role, const char* content) {
+                    messages.emplace_back(role, content);
+                }
+                void RemoveChatMessage(const char* role, const char* content) {
+                    auto it = std::find(messages.begin(), messages.end(), std::make_pair(
+                        std::string(role), std::string(content)));
+                    if (it != messages.end()) messages.erase(it);
+                }
+            };
+            class Board {
+                Display display_;
+            public:
+                static Board& GetInstance() { static Board board; return board; }
+                Display* GetDisplay() { return &display_; }
+            };
+            class Application {
+            public:
+                bool pending_startup_wake_word_hint_ = false;
+                std::string startup_wake_word_hint_message_;
+                esp_timer_handle_t startup_wake_word_hint_timer_ = nullptr;
+                uint32_t events = 0;
+                uint32_t* event_group_ = &events;
+                DeviceState state = kDeviceStateIdle;
+                std::string last_error_message_;
+                AudioService audio_service_;
+                DeviceState GetDeviceState() const { return state; }
+                void ShowStartupWakeWordHint();
+            };
+        '''
+        checks = r'''
+            int main() {
+                auto display = Board::GetInstance().GetDisplay();
+                Application app;
+                app.pending_startup_wake_word_hint_ = true;
+                app.ShowStartupWakeWordHint();
+                assert(display->messages.size() == 1);
+                assert(display->messages[0].first == "assistant");
+                // The configured phrase replaces the model's internal id.
+                assert(display->messages[0].second.find("Привет, Бипс") != std::string::npos);
+                assert(display->messages[0].second.find("privetespru") == std::string::npos);
+            }
+        '''
+        driver = textwrap.dedent(platform).replace("ENGLISH_TEMPLATE", json.dumps(english, ensure_ascii=False))
+        driver += method + textwrap.dedent(checks)
         self.compile_and_run(driver)
 
     def test_expiry_removes_only_the_hint_on_oled_classic_lcd_and_wechat_lcd(self):

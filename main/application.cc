@@ -1122,16 +1122,22 @@ void Application::ShowStartupWakeWordHint() {
         return;
     }
 
-    const auto wake_words = audio_service_.GetWakeWords();
     std::string words;
-    for (auto it = wake_words.begin(); it != wake_words.end(); ++it) {
-        if (it->empty() || std::find(wake_words.begin(), it, *it) != it) {
-            continue;
+    if (CONFIG_WAKE_WORD_DISPLAY_NAME[0] != '\0') {
+        // A human-readable phrase configured at build time. The words parsed
+        // from the model metadata are internal identifiers for recent models.
+        words = CONFIG_WAKE_WORD_DISPLAY_NAME;
+    } else {
+        const auto wake_words = audio_service_.GetWakeWords();
+        for (auto it = wake_words.begin(); it != wake_words.end(); ++it) {
+            if (it->empty() || std::find(wake_words.begin(), it, *it) != it) {
+                continue;
+            }
+            if (!words.empty()) {
+                words += " / ";
+            }
+            words += *it;
         }
-        if (!words.empty()) {
-            words += " / ";
-        }
-        words += *it;
     }
     if (words.empty()) {
         ESP_LOGW(TAG, "Startup wake word hint skipped: no available wake words");
