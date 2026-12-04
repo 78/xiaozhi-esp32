@@ -240,6 +240,26 @@ int main() {
     auto firecrawl_web = FormatFirecrawlSearchResults(firecrawl, "web");
     cJSON_AddStringToObject(out, "firecrawl_web", firecrawl_web ? firecrawl_web->c_str() : "<err>");
 
+    // FormatSpecStreamSearchResults: parse error, missing data, sources.
+    auto specstream_error = FormatSpecStreamSearchResults("not json {", "nothing");
+    cJSON_AddBoolToObject(out, "specstream_parse_is_error", !specstream_error);
+    cJSON_AddStringToObject(out, "specstream_parse_msg",
+                            specstream_error ? "" : specstream_error.error().c_str());
+
+    auto specstream_empty =
+        FormatSpecStreamSearchResults("{\"data\":{\"sources\":[]}}", "nothing");
+    cJSON_AddStringToObject(out, "specstream_empty",
+                            specstream_empty ? specstream_empty->c_str() : "<err>");
+
+    std::string specstream =
+        "{\"data\":{\"query\":\"web\",\"sources\":[{\"title\":\"First\","
+        "\"url\":\"https://a.example/\",\"snippet\":\"a" + Repeat("\xe4\xb8\xad", 100) +
+        "\",\"published\":\"2026-11-30\"},{\"title\":\"Second\","
+        "\"url\":\"https://b.example/\",\"snippet\":\"short\"}],\"took_ms\":812}}";
+    auto specstream_web = FormatSpecStreamSearchResults(specstream, "web");
+    cJSON_AddStringToObject(out, "specstream_web",
+                            specstream_web ? specstream_web->c_str() : "<err>");
+
     char* printed = cJSON_PrintUnformatted(out);
     puts(printed);
     free(printed);
@@ -361,6 +381,16 @@ class WebSearchFormatTest(unittest.TestCase):
         self.assertEqual(r["firecrawl_parse_msg"], "Failed to parse Firecrawl response")
         self.assertEqual(r["firecrawl_empty"], "No results found for: nothing")
         text = r["firecrawl_web"]
+        self.assertNotIn("Answer:", text)
+        self.assertTrue(text.startswith("1. First\n   URL: https://a.example/\n   a" + "中" * 99 + "...\n"))
+        self.assertTrue(text.endswith("\n---\n2. Second\n   URL: https://b.example/\n   short\n"))
+
+    def test_specstream_results(self):
+        r = self.results
+        self.assertTrue(r["specstream_parse_is_error"])
+        self.assertEqual(r["specstream_parse_msg"], "Failed to parse SpecStream response")
+        self.assertEqual(r["specstream_empty"], "No results found for: nothing")
+        text = r["specstream_web"]
         self.assertNotIn("Answer:", text)
         self.assertTrue(text.startswith("1. First\n   URL: https://a.example/\n   a" + "中" * 99 + "...\n"))
         self.assertTrue(text.endswith("\n---\n2. Second\n   URL: https://b.example/\n   short\n"))

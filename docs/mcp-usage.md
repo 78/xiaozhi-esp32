@@ -108,10 +108,11 @@ A tool registered this way will not appear in a regular `tools/list` response. T
 | `self.camera.take_photo` | Take a picture with the on-board camera (when the board has one) and answer the given `question` about it. |
 | `self.tavily.web_search` | Search with Tavily using a `query`. Available when a Tavily API key is configured on the device. |
 | `self.firecrawl.web_search` | Search with Firecrawl using a `query`. Available when a Firecrawl API key is configured on the device. |
+| `self.specstream.web_search` | Search with SpecStream using a `query`. Available when a SpecStream API key is configured on the device. |
 
 Board-specific tools are appended after these by each board's `InitializeTools()`.
 
-On devices with a Wi-Fi provisioning page, open **Advanced → Tavily** and save a **Tavily API Key** to enable the tool, or open **Advanced → Firecrawl** and save a **Firecrawl API Key** for the Firecrawl tool. Clear and save a field to disable its tool. The gateway can discover the updated tool list when the device reconnects after provisioning.
+On devices with a Wi-Fi provisioning page, open **Advanced → Tavily** and save a **Tavily API Key** to enable the tool, open **Advanced → Firecrawl** and save a **Firecrawl API Key** for the Firecrawl tool, or open **Advanced → SpecStream** and save a **SpecStream API Key** for the SpecStream tool. Clear and save a field to disable its tool. The gateway can discover the updated tool list when the device reconnects after provisioning.
 
 ### User-only tools - from `AddUserOnlyTools`
 

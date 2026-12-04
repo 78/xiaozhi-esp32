@@ -401,6 +401,14 @@ constexpr Translation kFirecrawlTranslations[] = {
     {"zh-TW", "api_key.help", "填寫金鑰以啟用 Firecrawl 搜尋，清除金鑰即可停用。"},
     {"zh-TW", "api_key.invalid", "請輸入有效的 Firecrawl API 金鑰，或清空此欄位。"},
 };
+constexpr Translation kSpecStreamTranslations[] = {
+    {"zh-CN", "api_key.label", "SpecStream API 密钥"},
+    {"zh-CN", "api_key.help", "填写密钥以启用 SpecStream 搜索，清除密钥即可停用。"},
+    {"zh-CN", "api_key.invalid", "请输入有效的 SpecStream API 密钥，或清空此字段。"},
+    {"zh-TW", "api_key.label", "SpecStream API 金鑰"},
+    {"zh-TW", "api_key.help", "填寫金鑰以啟用 SpecStream 搜尋，清除金鑰即可停用。"},
+    {"zh-TW", "api_key.invalid", "請輸入有效的 SpecStream API 金鑰，或清空此欄位。"},
+};
 
 SaveResult SaveApiKey(const Values& values, esp_err_t (*save)(const std::string&),
                       const char* invalid_message) {
@@ -427,6 +435,11 @@ SaveResult SaveTavilyKey(const Values& values) {
 SaveResult SaveFirecrawlKey(const Values& values) {
     return SaveApiKey(values, McpTools::SaveFirecrawlApiKey,
                       "Enter a valid Firecrawl API key or clear the field.");
+}
+
+SaveResult SaveSpecStreamKey(const Values& values) {
+    return SaveApiKey(values, McpTools::SaveSpecStreamApiKey,
+                      "Enter a valid SpecStream API key or clear the field.");
 }
 
 SaveResult SaveOta(const Values& values) {
@@ -565,5 +578,20 @@ std::vector<wifi_config::Group> MakeXiaozhiPortalSettings() {
                  return Values{{"api_key", std::string(configured ? kApiKeyPlaceholder : "")}};
              },
          .save = SaveFirecrawlKey},
+        {.id = "specstream",
+         .title = "SpecStream",
+         .fields = {{.id = "api_key",
+                     .label = "SpecStream API Key",
+                     .help =
+                         "Enter a key to enable SpecStream search. Clear the key to disable it.",
+                     .max_length = McpTools::kSpecStreamApiKeyMaxLength,
+                     .clearable = true}},
+         .translations = kSpecStreamTranslations,
+         .load =
+             [] {
+                 const bool configured = McpTools::HasSpecStreamApiKey();
+                 return Values{{"api_key", std::string(configured ? kApiKeyPlaceholder : "")}};
+             },
+         .save = SaveSpecStreamKey},
     };
 }
