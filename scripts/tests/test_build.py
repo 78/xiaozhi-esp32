@@ -1016,6 +1016,43 @@ class BuildOptionTests(unittest.TestCase):
             ):
                 build._collect_wake_words(missing)
 
+    def test_wake_word_display_option_prefers_explicit_name(self):
+        self.assertEqual(
+            build._wake_word_display_option(
+                "wn10_ru_privetesp",
+                "Привет ESP",
+                kconfig_path=Path("/missing/kconfig"),
+            ),
+            'CONFIG_WAKE_WORD_DISPLAY_NAME="Привет ESP"',
+        )
+
+    def test_wake_word_display_option_falls_back_to_model_phrase(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            kconfig = Path(temp_dir) / "Kconfig.projbuild"
+            kconfig.write_text(
+                'config SR_WN_WN10_RU_PRIVETESP\n'
+                '    bool "Привет ESP (wn10_ru_privetesp)"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                build._wake_word_display_option(
+                    "wn10_ru_privetesp",
+                    kconfig_path=kconfig,
+                ),
+                'CONFIG_WAKE_WORD_DISPLAY_NAME="Привет ESP"',
+            )
+            # Unknown models and unresolved components change nothing: the
+            # firmware keeps parsing the words from the model metadata.
+            self.assertIsNone(
+                build._wake_word_display_option("wn10_unknown", kconfig_path=kconfig)
+            )
+            self.assertIsNone(
+                build._wake_word_display_option(
+                    "wn10_ru_privetesp",
+                    kconfig_path=Path(temp_dir) / "missing-kconfig",
+                )
+            )
+
     def test_wake_word_alias_selects_target_engine(self):
         model, options, symbols = build._wake_word_sdkconfig_options(
             "nihaoxiaozhi",
@@ -1848,6 +1885,7 @@ class CliTests(unittest.TestCase):
             create_zip=False,
             language=None,
             wake_word=None,
+            wake_word_display_name=None,
             build_options=None,
             idf_version=(6, 0, 2),
         )
