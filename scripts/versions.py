@@ -76,7 +76,7 @@ def get_board_name(folder):
 def find_app_partition(data):
     partition_begin = 0x8000
     partition_end = partition_begin + 0x4000
-    # find the first parition with type 0x00
+    # find the first partition with type 0x00
     for i in range(partition_begin, partition_end, 0x20):
         # magic is aa 50
         if data[i] == 0xaa and data[i + 1] == 0x50:
