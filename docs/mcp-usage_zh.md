@@ -23,13 +23,13 @@ MCP（Model Context Protocol）是新一代推荐用于物联网控制的协议�
 void AddTool(
     const std::string& name,           // 工具名称，建议唯一且有层次感，如 self.dog.forward
     const std::string& description,    // 工具描述，简明说明功能，便于大模型理解
-    const PropertyList& properties,    // 输入参数列表（可为空），支持类型：布尔、整数、字符串
+    const PropertyList& properties,    // 输入参数列表（可为空），支持类型：布尔、整数、数值、字符串
     std::function<ReturnValue(const PropertyList&)> callback // 工具被调用时的回调实现
 );
 ```
 - name：工具唯一标识，建议用"模块.功能"命名风格。
 - description：自然语言描述，便于 AI/用户理解。
-- properties：参数列表，支持类型有布尔、整数、字符串，可指定范围和默认值。
+- properties：参数列表，支持类型有布尔、整数、数值、字符串，可指定范围和默认值。`kPropertyTypeNumber` 对应 JSON Schema 的 `number`，接受包括小数在内的任意有限数值，回调中用 `value<double>()` 读取，例如 `Property("gain", kPropertyTypeNumber, 0.0, 1.0)`。
 - callback：收到调用请求时的实际执行逻辑，返回值可为 bool/int/string。
 
 ## 典型注册示例（以 ESP-Hi 为例）

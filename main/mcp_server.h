@@ -1,6 +1,8 @@
 #ifndef MCP_SERVER_H
 #define MCP_SERVER_H
 
+#include <cmath>
+#include <cstdio>
 #include <expected>
 #include <functional>
 #include <memory>
@@ -76,17 +78,44 @@ using ToolResult = std::expected<ReturnValue, std::string>;
 using ToolCallback = std::function<ToolResult(const PropertyList&)>;
 using ContextToolCallback = ToolResult (*)(const PropertyList&, const McpRequestContext&);
 
-enum PropertyType { kPropertyTypeBoolean, kPropertyTypeInteger, kPropertyTypeString };
+// kPropertyTypeNumber is a JSON Schema "number": any finite value, read with value<double>().
+enum PropertyType {
+    kPropertyTypeBoolean,
+    kPropertyTypeInteger,
+    kPropertyTypeString,
+    kPropertyTypeNumber
+};
+
+using PropertyValue = std::variant<bool, int, double, std::string>;
 
 class Property {
 private:
     std::string name_;
     PropertyType type_;
-    std::variant<bool, int, std::string> value_;
+    PropertyValue value_;
     bool has_default_value_;
     std::optional<int> min_value_;  // 新增：整数最小值
     std::optional<int> max_value_;  // 新增：整数最大值
+    std::optional<double> number_min_value_;
+    std::optional<double> number_max_value_;
     std::optional<size_t> max_length_;
+
+    static std::string FormatNumber(double value) {
+        char buffer[32];
+        snprintf(buffer, sizeof(buffer), "%.17g", value);
+        return buffer;
+    }
+
+    void InitNumberRange(double min_value, double max_value) {
+        if (type_ != kPropertyTypeNumber) {
+            esp_system_abort("MCP number range is only valid for number properties");
+        }
+        if (!std::isfinite(min_value) || !std::isfinite(max_value) || min_value > max_value) {
+            esp_system_abort("MCP number property range is invalid");
+        }
+        number_min_value_ = min_value;
+        number_max_value_ = max_value;
+    }
 
 public:
     // Required field constructor
@@ -97,6 +126,31 @@ public:
     template <typename T>
     Property(const std::string& name, PropertyType type, const T& default_value)
         : name_(name), type_(type), has_default_value_(true) {
+        if constexpr (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
+            if (type == kPropertyTypeNumber) {
+                if (!std::isfinite(static_cast<double>(default_value))) {
+                    esp_system_abort("MCP number property default value is not finite");
+                }
+                value_ = static_cast<double>(default_value);
+                return;
+            }
+        }
+        value_ = default_value;
+    }
+
+    Property(const std::string& name, PropertyType type, double min_value, double max_value)
+        : name_(name), type_(type), has_default_value_(false) {
+        InitNumberRange(min_value, max_value);
+    }
+
+    Property(const std::string& name, PropertyType type, double default_value, double min_value,
+             double max_value)
+        : name_(name), type_(type), has_default_value_(true) {
+        InitNumberRange(min_value, max_value);
+        if (!std::isfinite(default_value) || default_value < min_value ||
+            default_value > max_value) {
+            esp_system_abort("MCP property default value is outside its declared range");
+        }
         value_ = default_value;
     }
 
@@ -106,7 +160,11 @@ public:
           has_default_value_(false),
           min_value_(min_value),
           max_value_(max_value) {
-        if (type != kPropertyTypeInteger) {
+        if (type == kPropertyTypeNumber) {
+            min_value_.reset();
+            max_value_.reset();
+            InitNumberRange(min_value, max_value);
+        } else if (type != kPropertyTypeInteger) {
             esp_system_abort("MCP property range is only valid for integer properties");
         }
     }
@@ -118,13 +176,21 @@ public:
           has_default_value_(true),
           min_value_(min_value),
           max_value_(max_value) {
-        if (type != kPropertyTypeInteger) {
+        if (type == kPropertyTypeNumber) {
+            min_value_.reset();
+            max_value_.reset();
+            InitNumberRange(min_value, max_value);
+        } else if (type != kPropertyTypeInteger) {
             esp_system_abort("MCP property range is only valid for integer properties");
         }
         if (default_value < min_value || default_value > max_value) {
             esp_system_abort("MCP property default value is outside its declared range");
         }
-        value_ = default_value;
+        if (type == kPropertyTypeNumber) {
+            value_ = static_cast<double>(default_value);
+        } else {
+            value_ = default_value;
+        }
     }
 
     // Set max_length for string properties (builder pattern)
@@ -157,7 +223,7 @@ public:
 
     // Validate a value against this property's constraints without setting it.
     // Returns empty string on success, or an error message on failure.
-    std::string Validate(const std::variant<bool, int, std::string>& val) const {
+    std::string Validate(const PropertyValue& val) const {
         if (type_ == kPropertyTypeInteger && std::holds_alternative<int>(val)) {
             int v = std::get<int>(val);
             if (min_value_.has_value() && v < min_value_.value()) {
@@ -167,6 +233,19 @@ public:
             if (max_value_.has_value() && v > max_value_.value()) {
                 return "Property '" + name_ + "': value " + std::to_string(v) +
                        " exceeds maximum " + std::to_string(max_value_.value());
+            }
+        } else if (type_ == kPropertyTypeNumber && std::holds_alternative<double>(val)) {
+            double v = std::get<double>(val);
+            if (!std::isfinite(v)) {
+                return "Property '" + name_ + "': value must be a finite number";
+            }
+            if (number_min_value_.has_value() && v < number_min_value_.value()) {
+                return "Property '" + name_ + "': value " + FormatNumber(v) + " is below minimum " +
+                       FormatNumber(number_min_value_.value());
+            }
+            if (number_max_value_.has_value() && v > number_max_value_.value()) {
+                return "Property '" + name_ + "': value " + FormatNumber(v) + " exceeds maximum " +
+                       FormatNumber(number_max_value_.value());
             }
         } else if (type_ == kPropertyTypeString && std::holds_alternative<std::string>(val)) {
             const auto& s = std::get<std::string>(val);
@@ -209,6 +288,17 @@ public:
             }
             if (max_value_.has_value()) {
                 cJSON_AddNumberToObject(json.get(), "maximum", max_value_.value());
+            }
+        } else if (type_ == kPropertyTypeNumber) {
+            cJSON_AddStringToObject(json.get(), "type", "number");
+            if (has_default_value_) {
+                cJSON_AddNumberToObject(json.get(), "default", value<double>());
+            }
+            if (number_min_value_.has_value()) {
+                cJSON_AddNumberToObject(json.get(), "minimum", number_min_value_.value());
+            }
+            if (number_max_value_.has_value()) {
+                cJSON_AddNumberToObject(json.get(), "maximum", number_max_value_.value());
             }
         } else if (type_ == kPropertyTypeString) {
             cJSON_AddStringToObject(json.get(), "type", "string");
