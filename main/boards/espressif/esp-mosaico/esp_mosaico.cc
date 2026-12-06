@@ -23,6 +23,7 @@
 #include <esp_efuse_table.h>
 #include <esp_log.h>
 #include <esp_lvgl_port.h>
+#include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <hal/usb_serial_jtag_ll.h>
@@ -187,6 +188,10 @@ private:
     esp_lcd_touch_handle_t touch_ = nullptr;
     esp_lcd_panel_io_handle_t touch_io_ = nullptr;
     lv_indev_t* touch_indev_ = nullptr;
+    lv_timer_t* touch_retry_timer_ = nullptr;
+    lv_point_t touch_point_{};
+    lv_indev_state_t touch_state_ = LV_INDEV_STATE_RELEASED;
+    bool touch_recovery_logged_ = false;
     EspVideo* camera_ = nullptr;
     bq27220_handle_t battery_ = nullptr;
 
@@ -360,6 +365,62 @@ private:
         backlight_->RestoreBrightness();
     }
 
+    static void RetryTouchRead(lv_timer_t* timer) {
+        auto* board = static_cast<EspMosaicoBoard*>(lv_timer_get_user_data(timer));
+        lv_indev_read(board->touch_indev_);
+    }
+
+    static void ReadTouch(lv_indev_t* indev, lv_indev_data_t* data) {
+        auto& board = *static_cast<EspMosaicoBoard*>(lv_indev_get_user_data(indev));
+        esp_lcd_touch_point_data_t points[CONFIG_ESP_LCD_TOUCH_MAX_POINTS] = {};
+        uint8_t count = 0;
+        esp_err_t err = esp_lcd_touch_read_data(board.touch_);
+        if (err == ESP_OK) {
+            err = esp_lcd_touch_get_data(board.touch_, points, &count,
+                                         CONFIG_ESP_LCD_TOUCH_MAX_POINTS);
+        }
+
+        auto* retry = board.touch_retry_timer_;
+        const bool retry_pending = !lv_timer_get_paused(retry);
+        if (err == ESP_OK) {
+            lv_timer_pause(retry);
+            if (retry_pending && !board.touch_recovery_logged_) {
+                ESP_LOGI(TAG, "CST9220 touch sample recovered after retry");
+                board.touch_recovery_logged_ = true;
+            }
+            board.touch_state_ = count > 0 ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+            if (count > 0) {
+                board.touch_point_.x = points[0].x;
+                board.touch_point_.y = points[0].y;
+            }
+#if CONFIG_ESP_LCD_TOUCH_MAX_POINTS > 1 && LV_USE_GESTURE_RECOGNITION
+            lv_indev_touch_data_t touches[2] = {};
+            for (uint8_t i = 0; i < count && i < 2; ++i) {
+                touches[i].state = LV_INDEV_STATE_PRESSED;
+                touches[i].point.x = points[i].x;
+                touches[i].point.y = points[i].y;
+                touches[i].id = points[i].track_id;
+                touches[i].timestamp = esp_timer_get_time() / 1000;
+            }
+            lv_indev_gesture_recognizers_update(indev, touches, 2);
+            lv_indev_gesture_recognizers_set_data(indev, data);
+#endif
+        } else if (!retry_pending) {
+            if (err != ESP_ERR_NOT_FINISHED) {
+                ESP_LOGW(TAG, "CST9220 touch read failed: %s", esp_err_to_name(err));
+            }
+            // An unusable frame may consume the last IRQ, including a finger release.
+            lv_timer_set_period(retry, LV_DEF_REFR_PERIOD);
+            lv_timer_reset(retry);
+            lv_timer_resume(retry);
+        } else {
+            lv_timer_set_period(retry, 250);
+        }
+
+        data->point = board.touch_point_;
+        data->state = board.touch_state_;
+    }
+
     void InitializeTouch() {
         const esp_lcd_touch_config_t touch_config = {
             .x_max = DISPLAY_WIDTH - 1,
@@ -393,11 +454,29 @@ private:
             touch_io_ = nullptr;
             return;
         }
-        const lvgl_port_touch_cfg_t port_config = {
-            .disp = lv_display_get_default(),
-            .handle = touch_,
-        };
-        touch_indev_ = lvgl_port_add_touch(&port_config);
+        if (DisplayLockGuard lock(display_); lock) {
+            touch_retry_timer_ = lv_timer_create(RetryTouchRead, LV_DEF_REFR_PERIOD, this);
+            if (touch_retry_timer_) {
+                lv_timer_pause(touch_retry_timer_);
+                const lvgl_port_touch_cfg_t port_config = {
+                    .disp = lv_display_get_default(),
+                    .handle = touch_,
+                };
+                touch_indev_ = lvgl_port_add_touch(&port_config);
+                if (touch_indev_) {
+                    lv_indev_set_user_data(touch_indev_, this);
+                    lv_indev_set_read_cb(touch_indev_, ReadTouch);
+                    return;
+                }
+                lv_timer_delete(touch_retry_timer_);
+                touch_retry_timer_ = nullptr;
+            }
+        }
+        ESP_LOGW(TAG, "register CST9220 touch input failed; continuing without touch");
+        esp_lcd_touch_del(touch_);
+        touch_ = nullptr;
+        esp_lcd_panel_io_del(touch_io_);
+        touch_io_ = nullptr;
     }
 
     void InitializeCameraI2c() {
