@@ -33,6 +33,19 @@ config CUSTOM_ASSETS_FILE
         The custom assets file to flash.
         It can be a local file relative to the project directory or a remote url.
 
+config XZ_WIFI_ROAMING
+    bool "Enable lightweight WiFi AP-to-AP roaming"
+    default n
+    depends on IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32P4 || IDF_TARGET_ESP32S31
+    help
+      The station is a "sticky client": it picks an AP by signal only when the
+      connection is established, and will not move to a stronger same/known AP
+      afterwards. When enabled, a low-RSSI event triggers a scan and, only among
+      saved networks, reconnects to an AP that is significantly stronger, with
+      hysteresis and a cooldown to avoid flapping.
+      This only roams between WiFi APs and is unrelated to cellular/WiFi network
+      type switching.
+
 choice
     prompt "Default Language"
     default LANGUAGE_EN_US
