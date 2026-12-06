@@ -14,21 +14,23 @@
 #include "ssid_manager.h"
 
 /**
- * 轻量 WiFi 漫游模块（连接保持期间基于信号的 AP 间切换）。
+ * 轻量 WiFi 自动选网模块（连接保持期间基于信号的跨 SSID 自动切换）。
  *
  * 背景：station 是"粘滞客户端"，只在建立连接那一刻按信号选择 AP，连上之后
- * 即使信号变弱也不会主动切换到更强的同名/已保存 AP。本模块补上这一能力。
+ * 即使信号变弱也不会主动切换到更强的已保存 AP。本模块补上这一能力。
  *
  * 工作方式：
  * - 当前信号低于阈值时由 WIFI_EVENT_STA_BSS_RSSI_LOW 事件触发一次评估。
- * - 全信道扫描后，仅在"已保存"的网络中寻找信号比当前强 kRoamMargin(dB) 的 AP，
- *   带迟滞，避免在两个 AP 之间来回横跳。
- * - 漫游时先把目标 BSSID 写入 station 配置，再 esp_wifi_disconnect()，由 station
- *   自身的断线重连逻辑使用新配置连接，不替换或绕过现有联网组件。
+ * - 全信道扫描后，在所有"已保存"的网络（不同名 SSID 也包含在内）中，选出
+ *   信号比当前强 kRoamMargin(dB) 且全场最强的 AP，纯按信号强度选择、不区分
+ *   是否同名，带迟滞，避免在两个 AP 之间来回横跳。
+ * - 漫游时先把目标 BSSID/SSID 写入 station 配置，再 esp_wifi_disconnect()，由
+ *   station 自身的断线重连逻辑使用新配置连接，不替换或绕过现有联网组件。
  * - kCooldownMs 冷却时间限制切换频率。
  *
- * 注意：本模块只在 WiFi 射频内部做 AP 到 AP 的漫游，与 4G/WiFi 之间的网络
- * 类型切换完全无关，不会触发蜂窝网络或影响流量。
+ * 注意：跨 SSID 切换是断开再重连，进行中的通话会短暂中断后自动重连。本模块
+ * 只在 WiFi 射频内部做 AP 到 AP 的切换，与 4G/WiFi 网络类型切换无关，不影响
+ * 蜂窝流量。
  */
 class WifiRoaming {
 public:
@@ -127,10 +129,9 @@ private:
         auto saved = SsidManager::GetInstance().GetSsidList();
 
         const wifi_ap_record_t* best = nullptr;
-        bool best_same_ssid = false;
 
         for (const auto& ap : aps) {
-            // 必须是已保存的网络
+            // 必须是已保存的网络（不同名 SSID 也包含在内）
             bool known = false;
             for (const auto& s : saved) {
                 if (strcmp(reinterpret_cast<const char*>(ap.ssid), s.ssid.c_str()) == 0) {
@@ -145,14 +146,9 @@ private:
             if (ap.rssi < current.rssi + kRoamMargin) {
                 continue;
             }
-            bool same_ssid = strcmp(reinterpret_cast<const char*>(ap.ssid),
-                                    reinterpret_cast<const char*>(current.ssid)) == 0;
-            // 同 SSID 优先；其次按信号强度
-            if (best == nullptr ||
-                (same_ssid && !best_same_ssid) ||
-                (same_ssid == best_same_ssid && ap.rssi > best->rssi)) {
+            // 纯按信号强度选最强的已保存 AP，不区分是否同名
+            if (best == nullptr || ap.rssi > best->rssi) {
                 best = &ap;
-                best_same_ssid = same_ssid;
             }
         }
 
