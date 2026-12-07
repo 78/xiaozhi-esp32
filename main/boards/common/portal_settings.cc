@@ -664,68 +664,100 @@ SaveResult SaveSleep(const Values& submitted) {
 }
 }  // namespace
 
-std::vector<wifi_config::Group> MakeXiaozhiPortalSettings() {
+namespace {
+
+wifi_config::Group OtaGroup() {
     using namespace wifi_config;
     return {
-        {.id = "ota",
-         .title = "OTA",
-         .fields = {{.id = "ota_url", .label = "Custom OTA URL",
-                     .help = "Leave blank to use the default OTA server.",
-                     .max_length = Ota::kMaxUrlLength}},
-         .translations = kOtaTranslations,
-         .load = [] {
-             Settings settings("wifi", false);
-             auto url = settings.GetString("ota_url");
-             if (!Ota::IsValidUrl(url)) {
-                 url.clear();
-             }
-             return Values{{"ota_url", std::move(url)}};
-         },
-         .save = SaveOta},
-        {.id = "sleep",
-         .title = "Sleep mode",
-         .help = "Leave a timer blank to use the board default. Enter 0 to disable that timer.",
-         .fields = {
-             {.id = "enabled", .type = FieldType::Boolean, .label = "Sleep mode"},
-             {.id = "dim", .type = FieldType::Integer, .label = "Screen dim after", .unit = "min",
-              .min = 0, .max = 1440, .enabled_by = "enabled"},
-             {.id = "clock", .type = FieldType::Integer, .label = "Clock after", .unit = "min",
-              .min = 0, .max = 1440, .enabled_by = "enabled"},
-             {.id = "off", .type = FieldType::Integer, .label = "Power off after", .unit = "min",
-              .min = 0, .max = 1440, .enabled_by = "enabled"},
-             {.id = "clock_24h", .type = FieldType::Boolean, .label = "24-hour clock",
-              .enabled_by = "enabled"},
-         },
-         .translations = kSleepTranslations,
-         .load = LoadSleep,
-         .save = SaveSleep},
-        {.id = "tavily",
-         .title = "Tavily",
-         .fields = {{.id = "api_key",
-                     .label = "Tavily API Key",
-                     .help = "Enter a key to enable Tavily search. Clear the key to disable it.",
-                     .max_length = McpTools::kTavilyApiKeyMaxLength,
-                     .clearable = true}},
-         .translations = kTavilyTranslations,
-         .load =
-             [] {
-                 const bool configured = McpTools::HasTavilyApiKey();
-                 return Values{{"api_key", std::string(configured ? kApiKeyPlaceholder : "")}};
-             },
-         .save = SaveTavilyKey},
-        {.id = "firecrawl",
-         .title = "Firecrawl",
-         .fields = {{.id = "api_key",
-                     .label = "Firecrawl API Key",
-                     .help = "Enter a key to enable Firecrawl search. Clear the key to disable it.",
-                     .max_length = McpTools::kFirecrawlApiKeyMaxLength,
-                     .clearable = true}},
-         .translations = kFirecrawlTranslations,
-         .load =
-             [] {
-                 const bool configured = McpTools::HasFirecrawlApiKey();
-                 return Values{{"api_key", std::string(configured ? kApiKeyPlaceholder : "")}};
-             },
-         .save = SaveFirecrawlKey},
+        .id = "ota",
+        .title = "OTA",
+        .fields = {{.id = "ota_url", .label = "Custom OTA URL",
+                    .help = "Leave blank to use the default OTA server.",
+                    .max_length = Ota::kMaxUrlLength}},
+        .translations = kOtaTranslations,
+        .load = [] {
+            Settings settings("wifi", false);
+            auto url = settings.GetString("ota_url");
+            if (!Ota::IsValidUrl(url)) {
+                url.clear();
+            }
+            return Values{{"ota_url", std::move(url)}};
+        },
+        .save = SaveOta,
     };
+}
+
+wifi_config::Group SleepGroup() {
+    using namespace wifi_config;
+    return {
+        .id = "sleep",
+        .title = "Sleep mode",
+        .help = "Leave a timer blank to use the board default. Enter 0 to disable that timer.",
+        .fields = {
+            {.id = "enabled", .type = FieldType::Boolean, .label = "Sleep mode"},
+            {.id = "dim", .type = FieldType::Integer, .label = "Screen dim after", .unit = "min",
+             .min = 0, .max = 1440, .enabled_by = "enabled"},
+            {.id = "clock", .type = FieldType::Integer, .label = "Clock after", .unit = "min",
+             .min = 0, .max = 1440, .enabled_by = "enabled"},
+            {.id = "off", .type = FieldType::Integer, .label = "Power off after", .unit = "min",
+             .min = 0, .max = 1440, .enabled_by = "enabled"},
+            {.id = "clock_24h", .type = FieldType::Boolean, .label = "24-hour clock",
+             .enabled_by = "enabled"},
+        },
+        .translations = kSleepTranslations,
+        .load = LoadSleep,
+        .save = SaveSleep,
+    };
+}
+
+wifi_config::Group TavilyGroup() {
+    using namespace wifi_config;
+    return {
+        .id = "tavily",
+        .title = "Tavily",
+        .fields = {{.id = "api_key",
+                    .label = "Tavily API Key",
+                    .help = "Enter a key to enable Tavily search. Clear the key to disable it.",
+                    .max_length = McpTools::kTavilyApiKeyMaxLength,
+                    .clearable = true}},
+        .translations = kTavilyTranslations,
+        .load =
+            [] {
+                const bool configured = McpTools::HasTavilyApiKey();
+                return Values{{"api_key", std::string(configured ? kApiKeyPlaceholder : "")}};
+            },
+        .save = SaveTavilyKey,
+    };
+}
+
+wifi_config::Group FirecrawlGroup() {
+    using namespace wifi_config;
+    return {
+        .id = "firecrawl",
+        .title = "Firecrawl",
+        .fields = {{.id = "api_key",
+                    .label = "Firecrawl API Key",
+                    .help = "Enter a key to enable Firecrawl search. Clear the key to disable it.",
+                    .max_length = McpTools::kFirecrawlApiKeyMaxLength,
+                    .clearable = true}},
+        .translations = kFirecrawlTranslations,
+        .load =
+            [] {
+                const bool configured = McpTools::HasFirecrawlApiKey();
+                return Values{{"api_key", std::string(configured ? kApiKeyPlaceholder : "")}};
+            },
+        .save = SaveFirecrawlKey,
+    };
+}
+
+}  // namespace
+
+std::vector<wifi_config::Group> MakeXiaozhiPortalSettings() {
+    std::vector<wifi_config::Group> groups;
+    groups.reserve(4);
+    groups.push_back(OtaGroup());
+    groups.push_back(SleepGroup());
+    groups.push_back(TavilyGroup());
+    groups.push_back(FirecrawlGroup());
+    return groups;
 }
