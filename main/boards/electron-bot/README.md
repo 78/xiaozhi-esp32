@@ -15,7 +15,7 @@ electronBot 是稚晖君开源的桌面级机器人，外观灵感来自 WALL-E 
 
 electronBot 具备 6 个自由度：
 
-| 短键 | 舵机 | 说明 | 固件安全范围 |
+| 短键 | 舵机 | 说明 | 出厂默认安全范围 |
 | --- | --- | --- | --- |
 | `rp` | `right_pitch` | 右臂 pitch | `0-180` |
 | `rr` | `right_roll` | 右臂 roll | `100-180` |
@@ -24,7 +24,7 @@ electronBot 具备 6 个自由度：
 | `b` | `body` | 身体旋转 | `30-150` |
 | `h` | `head` | 头部上下 | `75-105` |
 
-> 安全说明：固件会自动裁剪超出范围的目标角度。AI 自编程的振荡动作也会限制振幅，确保 `中心角 +/- 振幅` 不超过安全范围，避免损坏机械结构。
+> 安全说明：固件会自动裁剪超出当前安全上下限的目标角度，可通过 `self.electron.set_limits`（或网页在线调试台的“校准与状态”）按每台机器的机械结构微调上下限并永久保存到 NVS，防止舵机触及物理限位后堵转烧毁。AI 自编程的振荡动作也会限制振幅，确保 `中心角 +/- 振幅` 不超过当前安全范围。
 
 ## AI 指令示例
 
@@ -70,6 +70,9 @@ ws://<设备IP>:8080/ws
 | `self.electron.servo_sequences` | AI 自编程舵机序列 |
 | `self.electron.set_trim` | 保存单个舵机微调值 |
 | `self.electron.get_trims` | 读取当前舵机微调值 |
+| `self.electron.get_limits` | 读取所有舵机当前安全上下限 |
+| `self.electron.set_limits` | 设置并永久保存单个舵机的安全上下限 |
+| `self.electron.reset_limits` | 恢复全部或单个舵机的出厂默认上下限 |
 | `self.electron.home` | 复位到初始姿态 |
 | `self.electron.stop` | 立即停止当前动作并复位 |
 | `self.electron.get_status` | 返回 `moving` 或 `idle` |
@@ -174,6 +177,28 @@ ws://<设备IP>:8080/ws
 
 ```json
 {"jsonrpc":"2.0","method":"tools/call","params":{"name":"self.electron.get_trims","arguments":{}},"id":11}
+```
+
+### 上下限角度保护
+
+如果机器人在某些动作或极限角度处发生机械干涉，可以通过以下工具收紧或调整各舵机的安全上下限（`0-180`，永久保存至 NVS）：
+
+读取当前所有舵机上下限：
+
+```json
+{"jsonrpc":"2.0","method":"tools/call","params":{"name":"self.electron.get_limits","arguments":{}},"id":12}
+```
+
+设置单个舵机的上下限（支持完整名或短键 `rp/rr/lp/lr/b/h`）：
+
+```json
+{"jsonrpc":"2.0","method":"tools/call","params":{"name":"self.electron.set_limits","arguments":{"servo_type":"right_pitch","min_angle":15,"max_angle":165}},"id":13}
+```
+
+恢复出厂默认上下限（`servo_type` 传 `"all"` 恢复全部，或传入单个舵机名）：
+
+```json
+{"jsonrpc":"2.0","method":"tools/call","params":{"name":"self.electron.reset_limits","arguments":{"servo_type":"all"}},"id":14}
 ```
 
 ### 状态查询

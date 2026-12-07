@@ -9,7 +9,7 @@
 extern unsigned long IRAM_ATTR millis();
 
 Oscillator::Oscillator(int trim) {
-    trim_ = trim;
+    trim_.store(trim);
     diff_limit_ = 0;
     is_attached_ = false;
 
@@ -29,9 +29,7 @@ Oscillator::Oscillator(int trim) {
     previous_millis_ = 0;
 }
 
-Oscillator::~Oscillator() {
-    Detach();
-}
+Oscillator::~Oscillator() { Detach(); }
 
 uint32_t Oscillator::AngleToCompare(int angle) {
     return (angle - SERVO_MIN_DEGREE) * (SERVO_MAX_PULSEWIDTH_US - SERVO_MIN_PULSEWIDTH_US) /
@@ -103,9 +101,17 @@ void Oscillator::SetT(unsigned int T) {
     inc_ = 2 * M_PI / number_samples_;
 }
 
-void Oscillator::SetPosition(int position) {
-    Write(position);
+void Oscillator::SetLimits(int min_angle, int max_angle) {
+    min_angle = std::clamp(min_angle, 0, 180);
+    max_angle = std::clamp(max_angle, 0, 180);
+    if (min_angle > max_angle) {
+        std::swap(min_angle, max_angle);
+    }
+    min_angle_.store(min_angle);
+    max_angle_.store(max_angle);
 }
+
+void Oscillator::SetPosition(int position) { Write(position); }
 
 void Oscillator::Refresh() {
     if (NextSample()) {
@@ -124,6 +130,13 @@ void Oscillator::Write(int position) {
     if (!is_attached_)
         return;
 
+    int min_limit = min_angle_.load();
+    int max_limit = max_angle_.load();
+    if (min_limit > max_limit) {
+        std::swap(min_limit, max_limit);
+    }
+    position = std::clamp(position, min_limit, max_limit);
+
     long currentMillis = millis();
     if (diff_limit_ > 0) {
         int limit = std::max(
@@ -133,14 +146,13 @@ void Oscillator::Write(int position) {
         } else {
             pos_ = position;
         }
+        pos_ = std::clamp(pos_, min_limit, max_limit);
     } else {
         pos_ = position;
     }
     previous_servo_command_millis_ = currentMillis;
 
-    int angle = pos_ + trim_;
-
-    angle = std::min(std::max(angle, 0), 180);
+    int angle = std::clamp(pos_ + trim_.load(), 0, 180);
 
     uint32_t duty = (uint32_t)(((angle / 180.0) * 2.0 + 0.5) * 8191 / 20.0);
 

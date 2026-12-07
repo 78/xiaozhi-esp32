@@ -1,6 +1,8 @@
 #ifndef __OSCILLATOR_H__
 #define __OSCILLATOR_H__
 
+#include <atomic>
+
 #include "driver/ledc.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -30,10 +32,13 @@ public:
     void SetO(int offset) { offset_ = offset; };
     void SetPh(double Ph) { phase0_ = Ph; };
     void SetT(unsigned int period);
-    void SetTrim(int trim) { trim_ = trim; };
+    void SetTrim(int trim) { trim_.store(trim); };
+    void SetLimits(int min_angle, int max_angle);
+    int GetMinAngle() const { return min_angle_.load(); }
+    int GetMaxAngle() const { return max_angle_.load(); }
     void SetLimiter(int diff_limit) { diff_limit_ = diff_limit; };
     void DisableLimiter() { diff_limit_ = 0; };
-    int GetTrim() { return trim_; };
+    int GetTrim() const { return trim_.load(); };
     void SetPosition(int position);
     void Stop() { stop_ = true; };
     void Play() { stop_ = false; };
@@ -56,13 +61,15 @@ private:
     double phase0_;           //-- Phase (radians)
 
     //-- Internal variables
-    int pos_;                       //-- Current servo pos
-    int pin_;                       //-- Pin where the servo is connected
-    int trim_;                      //-- Calibration offset
-    double phase_;                  //-- Current phase
-    double inc_;                    //-- Increment of phase
-    double number_samples_;         //-- Number of samples
-    unsigned int sampling_period_;  //-- sampling period (ms)
+    int pos_;                          //-- Current servo pos
+    int pin_;                          //-- Pin where the servo is connected
+    std::atomic<int> trim_{0};         //-- Calibration offset
+    std::atomic<int> min_angle_{0};    //-- Minimum safe logical angle
+    std::atomic<int> max_angle_{180};  //-- Maximum safe logical angle
+    double phase_;                     //-- Current phase
+    double inc_;                       //-- Increment of phase
+    double number_samples_;            //-- Number of samples
+    unsigned int sampling_period_;     //-- sampling period (ms)
 
     long previous_millis_;
     long current_millis_;
