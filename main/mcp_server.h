@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <expected>
 #include <functional>
 #include <memory>
@@ -100,11 +101,34 @@ private:
     std::optional<double> number_max_value_;
     std::optional<size_t> max_length_;
 
+    // The shortest decimal text that reads back as exactly `value`. cJSON's own
+    // number printer may round to 15 digits, which changes values such as
+    // 0.1 + 0.2, so number schemas write their bounds with this instead.
     static std::string FormatNumber(double value) {
         char buffer[32];
-        snprintf(buffer, sizeof(buffer), "%.17g", value);
+        for (int precision = 1; precision <= 17; ++precision) {
+            snprintf(buffer, sizeof(buffer), "%.*g", precision, value);
+            if (strtod(buffer, nullptr) == value) {
+                break;
+            }
+        }
         return buffer;
     }
+
+    static void AddNumberToObject(cJSON* object, const char* name, double value) {
+        cJSON_AddRawToObject(object, name, FormatNumber(value).c_str());
+    }
+
+    // A number property accepts an integer as the same double.
+    PropertyValue Normalize(const PropertyValue& value) const {
+        if (type_ == kPropertyTypeNumber && std::holds_alternative<int>(value)) {
+            return static_cast<double>(std::get<int>(value));
+        }
+        return value;
+    }
+
+    template <typename T>
+    static constexpr bool kIsNumeric = std::is_arithmetic_v<T> && !std::is_same_v<T, bool>;
 
     void InitNumberRange(double min_value, double max_value) {
         if (type_ != kPropertyTypeNumber) {
@@ -138,20 +162,29 @@ public:
         value_ = default_value;
     }
 
-    Property(const std::string& name, PropertyType type, double min_value, double max_value)
+    // Number ranges. Any mix of integer and floating-point literals works, such
+    // as (0, 0.5) or (0.5, 0, 1); all-integer arguments use the constructors below.
+    template <typename Min, typename Max>
+        requires(kIsNumeric<Min> && kIsNumeric<Max> &&
+                 (std::is_floating_point_v<Min> || std::is_floating_point_v<Max>))
+    Property(const std::string& name, PropertyType type, Min min_value, Max max_value)
         : name_(name), type_(type), has_default_value_(false) {
-        InitNumberRange(min_value, max_value);
+        InitNumberRange(static_cast<double>(min_value), static_cast<double>(max_value));
     }
 
-    Property(const std::string& name, PropertyType type, double default_value, double min_value,
-             double max_value)
+    template <typename Default, typename Min, typename Max>
+        requires(kIsNumeric<Default> && kIsNumeric<Min> && kIsNumeric<Max> &&
+                 (std::is_floating_point_v<Default> || std::is_floating_point_v<Min> ||
+                  std::is_floating_point_v<Max>))
+    Property(const std::string& name, PropertyType type, Default default_value, Min min_value,
+             Max max_value)
         : name_(name), type_(type), has_default_value_(true) {
-        InitNumberRange(min_value, max_value);
-        if (!std::isfinite(default_value) || default_value < min_value ||
-            default_value > max_value) {
+        InitNumberRange(static_cast<double>(min_value), static_cast<double>(max_value));
+        double value = static_cast<double>(default_value);
+        if (!std::isfinite(value) || value < *number_min_value_ || value > *number_max_value_) {
             esp_system_abort("MCP property default value is outside its declared range");
         }
-        value_ = default_value;
+        value_ = value;
     }
 
     Property(const std::string& name, PropertyType type, int min_value, int max_value)
@@ -205,9 +238,16 @@ public:
     inline const std::string& name() const { return name_; }
     inline PropertyType type() const { return type_; }
     inline bool has_default_value() const { return has_default_value_; }
-    inline bool has_range() const { return min_value_.has_value() && max_value_.has_value(); }
+    inline bool has_range() const {
+        return (min_value_.has_value() && max_value_.has_value()) ||
+               (number_min_value_.has_value() && number_max_value_.has_value());
+    }
+    // Integer property bounds.
     inline int min_value() const { return min_value_.value_or(0); }
     inline int max_value() const { return max_value_.value_or(0); }
+    // Number property bounds.
+    inline double number_min_value() const { return number_min_value_.value_or(0.0); }
+    inline double number_max_value() const { return number_max_value_.value_or(0.0); }
 
     inline bool has_max_length() const { return max_length_.has_value(); }
     inline size_t max_length() const { return max_length_.value_or(0); }
@@ -223,7 +263,8 @@ public:
 
     // Validate a value against this property's constraints without setting it.
     // Returns empty string on success, or an error message on failure.
-    std::string Validate(const PropertyValue& val) const {
+    std::string Validate(const PropertyValue& value) const {
+        const PropertyValue val = Normalize(value);
         if (type_ == kPropertyTypeInteger && std::holds_alternative<int>(val)) {
             int v = std::get<int>(val);
             if (min_value_.has_value() && v < min_value_.value()) {
@@ -259,18 +300,21 @@ public:
 
     template <typename T>
     inline std::expected<void, std::string> set_value(const T& value) {
-        auto error = Validate(value);
+        const PropertyValue normalized = Normalize(value);
+        auto error = Validate(normalized);
         if (!error.empty()) {
             return std::unexpected(std::move(error));
         }
-        value_ = value;
+        value_ = normalized;
         return {};
     }
 
-    std::string to_json() const {
+    // The property's JSON Schema. Kept as a cJSON tree up to the final print,
+    // because parsing printed JSON again would round the number bounds.
+    CJsonUniquePtr to_cjson() const {
         CJsonUniquePtr json(cJSON_CreateObject());
         if (json == nullptr) {
-            return {};
+            return nullptr;
         }
 
         if (type_ == kPropertyTypeBoolean) {
@@ -292,13 +336,13 @@ public:
         } else if (type_ == kPropertyTypeNumber) {
             cJSON_AddStringToObject(json.get(), "type", "number");
             if (has_default_value_) {
-                cJSON_AddNumberToObject(json.get(), "default", value<double>());
+                AddNumberToObject(json.get(), "default", value<double>());
             }
             if (number_min_value_.has_value()) {
-                cJSON_AddNumberToObject(json.get(), "minimum", number_min_value_.value());
+                AddNumberToObject(json.get(), "minimum", number_min_value_.value());
             }
             if (number_max_value_.has_value()) {
-                cJSON_AddNumberToObject(json.get(), "maximum", number_max_value_.value());
+                AddNumberToObject(json.get(), "maximum", number_max_value_.value());
             }
         } else if (type_ == kPropertyTypeString) {
             cJSON_AddStringToObject(json.get(), "type", "string");
@@ -309,8 +353,13 @@ public:
                 cJSON_AddNumberToObject(json.get(), "maxLength", max_length_.value());
             }
         }
+        return json;
+    }
 
-        CJsonStringUniquePtr json_str(cJSON_PrintUnformatted(json.get()));
+    std::string to_json() const {
+        CJsonUniquePtr json = to_cjson();
+        CJsonStringUniquePtr json_str(json != nullptr ? cJSON_PrintUnformatted(json.get())
+                                                      : nullptr);
         return json_str != nullptr ? std::string(json_str.get()) : std::string();
     }
 };
@@ -346,21 +395,26 @@ public:
         return required;
     }
 
-    std::string to_json() const {
+    CJsonUniquePtr to_cjson() const {
         CJsonUniquePtr json(cJSON_CreateObject());
         if (json == nullptr) {
-            return {};
+            return nullptr;
         }
 
         for (const auto& property : properties_) {
-            CJsonUniquePtr prop_json(cJSON_Parse(property.to_json().c_str()));
+            CJsonUniquePtr prop_json = property.to_cjson();
             if (prop_json != nullptr &&
                 cJSON_AddItemToObject(json.get(), property.name().c_str(), prop_json.get())) {
                 prop_json.release();
             }
         }
+        return json;
+    }
 
-        CJsonStringUniquePtr json_str(cJSON_PrintUnformatted(json.get()));
+    std::string to_json() const {
+        CJsonUniquePtr json = to_cjson();
+        CJsonStringUniquePtr json_str(json != nullptr ? cJSON_PrintUnformatted(json.get())
+                                                      : nullptr);
         return json_str != nullptr ? std::string(json_str.get()) : std::string();
     }
 };
@@ -408,7 +462,7 @@ public:
         }
         cJSON_AddStringToObject(input_schema.get(), "type", "object");
 
-        CJsonUniquePtr properties(cJSON_Parse(properties_.to_json().c_str()));
+        CJsonUniquePtr properties = properties_.to_cjson();
         if (properties == nullptr ||
             !cJSON_AddItemToObject(input_schema.get(), "properties", properties.get())) {
             return {};

@@ -292,6 +292,30 @@ class McpServerTest(unittest.TestCase):
                             [](const PropertyList&) -> ToolResult { return true; });
                     }
                 }
+                if (mode == "numbers") {
+                    server.AddTool("test.sum_bounds", "Number bounded below by 0.1 + 0.2",
+                        PropertyList({Property("value", kPropertyTypeNumber, 0.1 + 0.2, 1.0)}),
+                        [](const PropertyList&) -> ToolResult { return true; });
+                    // Mixed integer and floating-point literals.
+                    server.AddTool("test.mixed", "Mixed literals",
+                        PropertyList({Property("gain", kPropertyTypeNumber, 0.5, 0, 1),
+                                      Property("lower", kPropertyTypeNumber, 0, 0.5)}),
+                        [](const PropertyList&) -> ToolResult { return true; });
+                }
+                if (mode == "property-api") {
+                    Property gain("gain", kPropertyTypeNumber, 0.0, 1.0);
+                    if (!gain.has_range() || gain.number_min_value() != 0.0 ||
+                        gain.number_max_value() != 1.0) return 1;
+                    Property half("half", kPropertyTypeNumber, 0, 0.5);
+                    if (!half.has_range() || half.number_max_value() != 0.5) return 2;
+                    if (!gain.set_value(1) || gain.value<double>() != 1.0) return 3;
+                    if (gain.set_value(2) || gain.value<double>() != 1.0) return 4;
+                    if (!gain.set_value(0.25) || gain.value<double>() != 0.25) return 5;
+                    Property integer("count", kPropertyTypeInteger, 0, 10);
+                    if (!integer.has_range() || integer.max_value() != 10) return 6;
+                    std::cout << "custom\t{\"property_api\":\"ok\"}\n";
+                    return 0;
+                }
                 if (mode == "oversize") {
                     server.AddTool("oversize", std::string(9000, 'x'), PropertyList(),
                         [](const PropertyList&) -> ToolResult { return true; });
@@ -676,6 +700,22 @@ class McpServerTest(unittest.TestCase):
         self.assertEqual(tool["inputSchema"]["properties"]["value"],
                          {"type": "number", "default": 0.5, "minimum": -1, "maximum": 1})
         self.assertNotIn("value", tool["inputSchema"].get("required", []))
+
+    def test_number_advertised_bounds_are_accepted(self):
+        listing, = self.responses([self.modern(1)], mode="numbers")
+        tools = {t["name"]: t for t in listing["result"]["tools"]}
+        minimum = tools["test.sum_bounds"]["inputSchema"]["properties"]["value"]["minimum"]
+        self.assertEqual(minimum, 0.1 + 0.2)
+        call, = self.responses([self.call(2, "test.sum_bounds", {"value": minimum})],
+                               mode="numbers")
+        self.assertNotIn("error", call)
+        self.assertEqual(tools["test.mixed"]["inputSchema"]["properties"],
+                         {"gain": {"type": "number", "default": 0.5, "minimum": 0, "maximum": 1},
+                          "lower": {"type": "number", "minimum": 0, "maximum": 0.5}})
+
+    def test_number_property_api(self):
+        result, = self.responses([], mode="property-api", expected_count=1)
+        self.assertEqual(result, {"property_api": "ok"})
 
     def test_modern_image_uses_standard_content_shape(self):
         legacy, modern = self.responses([self.call(1, "test.image", {}),
