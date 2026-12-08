@@ -18,6 +18,8 @@
 #include "power_manager.h"
 #include "power_controller.h"
 #include "gpio_manager.h"
+#include "sd_card.h"
+#include "mcp_server.h"
 #include <driver/rtc_io.h>
 #include <esp_sleep.h>
 
@@ -39,16 +41,10 @@ public:
                      bool swap_xy)
         : SpiLcdDisplay(io_handle, panel_handle, width, height, offset_x, offset_y, mirror_x, mirror_y, swap_xy)
     {
-        // Note: UI customization should be done in SetupUI(), not in constructor
-        // to ensure lvgl objects are created before accessing them
     }
-
     virtual void SetupUI() override {
-        // Call parent SetupUI() first to create all lvgl objects
         SpiLcdDisplay::SetupUI();
-
         DisplayLockGuard lock(this);
-
         // 状态栏容器适配
         lv_obj_set_style_pad_left(top_bar_, LV_HOR_RES * 0.12, 0);  // 左侧填充12%
         lv_obj_set_style_pad_right(top_bar_, LV_HOR_RES * 0.12, 0); // 右侧填充12%
@@ -71,6 +67,7 @@ private:
     PowerManager* power_manager_;
     esp_lcd_panel_io_handle_t panel_io = NULL;
     esp_lcd_panel_handle_t panel = NULL;
+    SdCard sd_card_;
 
     // 音量映射函数：将内部音量(0-80)映射为显示音量(0-100%)
     int MapVolumeForDisplay(int internal_volume) {
@@ -284,47 +281,120 @@ private:
             }});
     }
 
-        void InitializeGC9301isplay()
-        {
-            // 液晶屏控制IO初始化
-            ESP_LOGI(TAG, "test Install panel IO");
-            spi_bus_config_t buscfg = {};
-            buscfg.mosi_io_num = DISPLAY_SPI_MOSI_PIN;
-            buscfg.sclk_io_num = DISPLAY_SPI_SCK_PIN;
-            buscfg.miso_io_num = GPIO_NUM_NC;
-            buscfg.quadwp_io_num = GPIO_NUM_NC;
-            buscfg.quadhd_io_num = GPIO_NUM_NC;
-            buscfg.max_transfer_sz = DISPLAY_WIDTH * DISPLAY_HEIGHT * sizeof(uint16_t);
-            ESP_ERROR_CHECK(spi_bus_initialize(SPI3_HOST, &buscfg, SPI_DMA_CH_AUTO));
+    void InitializeGC9301isplay()
+    {
+        // 液晶屏控制IO初始化
+        ESP_LOGI(TAG, "test Install panel IO");
+        spi_bus_config_t buscfg = {};
+        buscfg.mosi_io_num = DISPLAY_SPI_MOSI_PIN;
+        buscfg.sclk_io_num = DISPLAY_SPI_SCK_PIN;
+        buscfg.miso_io_num = GPIO_NUM_NC;
+        buscfg.quadwp_io_num = GPIO_NUM_NC;
+        buscfg.quadhd_io_num = GPIO_NUM_NC;
+        buscfg.max_transfer_sz = DISPLAY_WIDTH * DISPLAY_HEIGHT * sizeof(uint16_t);
+        ESP_ERROR_CHECK(spi_bus_initialize(SPI3_HOST, &buscfg, SPI_DMA_CH_AUTO));
 
-            // 初始化SPI总线
-            esp_lcd_panel_io_spi_config_t io_config = {};
-            io_config.cs_gpio_num = DISPLAY_SPI_CS_PIN;
-            io_config.dc_gpio_num = DISPLAY_DC_PIN;
-            io_config.spi_mode = 3;
-            io_config.pclk_hz = 80 * 1000 * 1000;
-            io_config.trans_queue_depth = 10;
-            io_config.lcd_cmd_bits = 8;
-            io_config.lcd_param_bits = 8;
-            esp_lcd_new_panel_io_spi(SPI3_HOST, &io_config, &panel_io);
+        // 初始化SPI总线
+        esp_lcd_panel_io_spi_config_t io_config = {};
+        io_config.cs_gpio_num = DISPLAY_SPI_CS_PIN;
+        io_config.dc_gpio_num = DISPLAY_DC_PIN;
+        io_config.spi_mode = 3;
+        io_config.pclk_hz = 80 * 1000 * 1000;
+        io_config.trans_queue_depth = 10;
+        io_config.lcd_cmd_bits = 8;
+        io_config.lcd_param_bits = 8;
+        esp_lcd_new_panel_io_spi(SPI3_HOST, &io_config, &panel_io);
 
-            // 初始化液晶屏驱动芯片9309
-            ESP_LOGI(TAG, "Install LCD driver");
-            esp_lcd_panel_dev_config_t panel_config = {};
-            panel_config.reset_gpio_num = GPIO_NUM_NC;
-            panel_config.rgb_ele_order = LCD_RGB_ELEMENT_ORDER_BGR;
-            panel_config.bits_per_pixel = 16;
-            esp_lcd_new_panel_gc9309na(panel_io, &panel_config, &panel);
+        // 初始化液晶屏驱动芯片9309
+        ESP_LOGI(TAG, "Install LCD driver");
+        esp_lcd_panel_dev_config_t panel_config = {};
+        panel_config.reset_gpio_num = GPIO_NUM_NC;
+        panel_config.rgb_ele_order = LCD_RGB_ELEMENT_ORDER_BGR;
+        panel_config.bits_per_pixel = 16;
+        esp_lcd_new_panel_gc9309na(panel_io, &panel_config, &panel);
 
-            esp_lcd_panel_reset(panel);
+        esp_lcd_panel_reset(panel);
 
-            esp_lcd_panel_init(panel);
-            esp_lcd_panel_invert_color(panel, false);
-            esp_lcd_panel_swap_xy(panel, DISPLAY_SWAP_XY);
-            esp_lcd_panel_mirror(panel, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
-            display_ = new CustomLcdDisplay(panel_io, panel,
-                                            DISPLAY_WIDTH, DISPLAY_HEIGHT, DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
+        esp_lcd_panel_init(panel);
+        esp_lcd_panel_invert_color(panel, false);
+        esp_lcd_panel_swap_xy(panel, DISPLAY_SWAP_XY);
+        esp_lcd_panel_mirror(panel, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
+        display_ = new CustomLcdDisplay(panel_io, panel,
+                                        DISPLAY_WIDTH, DISPLAY_HEIGHT, DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
+}
+
+    void InitializeSdCard()
+    {
+        // TF 卡是可选外设：没插卡时 Init() 返回 false，不影响开机
+        if (!sd_card_.Init()) {
+            ESP_LOGW(BOARD_TAG, "TF 卡未挂载，跳过 SD 相关功能");
+        }
+
+        // 
+
+        // for test
+        std::string json;
+        size_t count = 0;
+        sd_card_.ListDir("/sdcard", json, 512, count);
+        ESP_LOGE(BOARD_TAG, "/sdcard/目录：%s", json.c_str());
     }
+
+    void InitializeBoardMcpTools() {
+        auto& mcp_server = McpServer::GetInstance();
+
+        Property path_prop("path", kPropertyTypeString, std::string("/"));
+        path_prop.SetMaxLength(96);
+
+        PropertyList props;
+        props.AddProperty(path_prop);
+        props.AddProperty(Property("index", kPropertyTypeInteger, 0, 0, 65535));
+
+        mcp_server.AddTool(
+            "self.sdcard.list",
+            "List the files and folders in a directory on the device's TF card. "
+            "Use it when the user asks what is stored on the card.\n"
+            "`path` is relative to the mount point /sdcard, \"/\" means the root. "
+            "Entries ending with '/' are folders.\n"
+            "If the reply has \"more\": true, call this tool again with `index` set to the "
+            "returned \"next\" value to read the rest.",
+            props, [this](const PropertyList& properties) -> ToolResult {
+                if (!sd_card_.IsMounted()) {
+                    return std::unexpected("TF card is not mounted");
+                }
+
+                const std::string path  = properties["path"].value<std::string>();
+                const int         index = properties["index"].value<int>();
+
+                if (!sd_card_.Exists(path)) {
+                    return std::unexpected("No such directory on the TF card: " + path);
+                }
+
+                // 一次最多约 1.5 KB：够放十几个中文长名，又不至于把模型上下文撑爆
+                std::string entries_json;
+                size_t      count = 0;
+                const bool  more  = sd_card_.ListDir(path, entries_json, 1440, count,
+                                                     static_cast<size_t>(index));
+
+                CJsonUniquePtr result(cJSON_CreateObject());
+                if (result == nullptr) {
+                    return std::unexpected("Out of memory");
+                }
+                cJSON_AddStringToObject(result.get(), "path", path.c_str());
+                cJSON_AddNumberToObject(result.get(), "count", static_cast<double>(count));
+                cJSON_AddBoolToObject(result.get(), "more", more);
+                if (more) {
+                    cJSON_AddNumberToObject(result.get(), "next",
+                                            static_cast<double>(index) + static_cast<double>(count));
+                }
+
+                CJsonUniquePtr entries(cJSON_Parse(entries_json.c_str()));
+                if (entries != nullptr) {
+                    cJSON_AddItemToObject(result.get(), "entries", entries.release());
+                }
+                return result.release();
+            });
+    }
+
 
 public:
     JiuchuanDevBoard() :
@@ -338,6 +408,8 @@ public:
         InitializePowerSaveTimer();
         InitializeButtons();
         InitializeGC9301isplay();
+        InitializeSdCard();
+        InitializeBoardMcpTools();
         GetBacklight()->RestoreBrightness();
 
     }
