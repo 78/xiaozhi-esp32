@@ -332,7 +332,7 @@ private:
 #elif CONFIG_BOARD_TYPE_WAVESHARE_ESP32_P4_WIFI6_TOUCH_LCD_8    || CONFIG_BOARD_TYPE_WAVESHARE_ESP32_P4_WIFI6_TOUCH_LCD_10_1
     esp_lcd_dpi_panel_config_t dpi_config = {
             .dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_DEFAULT,
-            .dpi_clock_freq_mhz = 52,
+            .dpi_clock_freq_mhz = 80,
             .in_color_format = LCD_COLOR_FMT_RGB565,
             .out_color_format = LCD_COLOR_FMT_RGB565,
             .num_fbs = 1,
@@ -343,7 +343,7 @@ private:
                 .hsync_back_porch = 20,
                 .hsync_front_porch = 40,
                 .vsync_pulse_width = 4,
-                .vsync_back_porch = 10,
+                .vsync_back_porch = 12,
                 .vsync_front_porch = 30,
             },
         };
