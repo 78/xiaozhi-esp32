@@ -10,8 +10,9 @@ float EaseOutCubic(float t) {
     float inv = 1.0f - t;
     return 1.0f - inv * inv * inv;
 }
+}  // namespace
 
-int ServoMinAngle(int servo_index) {
+int Otto::DefaultMinAngle(int servo_index) {
     switch (servo_index) {
         case RIGHT_ROLL:
             return 100;
@@ -26,7 +27,7 @@ int ServoMinAngle(int servo_index) {
     }
 }
 
-int ServoMaxAngle(int servo_index) {
+int Otto::DefaultMaxAngle(int servo_index) {
     switch (servo_index) {
         case RIGHT_ROLL:
             return 180;
@@ -41,32 +42,22 @@ int ServoMaxAngle(int servo_index) {
     }
 }
 
-int ClampServoTarget(int servo_index, int position) {
-    return std::clamp(position, ServoMinAngle(servo_index), ServoMaxAngle(servo_index));
-}
-
-int ClampServoAmplitude(int servo_index, int center, int amplitude) {
-    int max_safe_amplitude =
-        std::min(center - ServoMinAngle(servo_index), ServoMaxAngle(servo_index) - center);
-    return std::clamp(amplitude, 0, std::max(0, max_safe_amplitude));
-}
-}  // namespace
-
 Otto::Otto() {
     is_otto_resting_ = false;
     for (int i = 0; i < SERVO_COUNT; i++) {
         servo_pins_[i] = -1;
         servo_trim_[i] = 0;
+        int min_angle = DefaultMinAngle(i);
+        int max_angle = DefaultMaxAngle(i);
+        servo_min_[i].store(min_angle);
+        servo_max_[i].store(max_angle);
+        servo_[i].SetLimits(min_angle, max_angle);
     }
 }
 
-Otto::~Otto() {
-    DetachServos();
-}
+Otto::~Otto() { DetachServos(); }
 
-unsigned long IRAM_ATTR millis() {
-    return (unsigned long)(esp_timer_get_time() / 1000ULL);
-}
+unsigned long IRAM_ATTR millis() { return (unsigned long)(esp_timer_get_time() / 1000ULL); }
 
 void Otto::Init(int right_pitch, int right_roll, int left_pitch, int left_roll, int body,
                 int head) {
@@ -117,6 +108,94 @@ void Otto::SetTrims(int right_pitch, int right_roll, int left_pitch, int left_ro
             servo_[i].SetTrim(servo_trim_[i]);
         }
     }
+    SetRestState(false);
+}
+
+void Otto::SetServoLimit(int servo_index, int min_angle, int max_angle) {
+    if (servo_index < 0 || servo_index >= SERVO_COUNT) {
+        return;
+    }
+    min_angle = std::clamp(min_angle, 0, 180);
+    max_angle = std::clamp(max_angle, 0, 180);
+    if (min_angle > max_angle) {
+        std::swap(min_angle, max_angle);
+    }
+    servo_min_[servo_index].store(min_angle);
+    servo_max_[servo_index].store(max_angle);
+    servo_[servo_index].SetLimits(min_angle, max_angle);
+}
+
+void Otto::SetLimits(const int min_angles[SERVO_COUNT], const int max_angles[SERVO_COUNT]) {
+    for (int i = 0; i < SERVO_COUNT; i++) {
+        SetServoLimit(i, min_angles[i], max_angles[i]);
+    }
+}
+
+void Otto::ResetDefaultLimits() {
+    for (int i = 0; i < SERVO_COUNT; i++) {
+        SetServoLimit(i, DefaultMinAngle(i), DefaultMaxAngle(i));
+    }
+}
+
+int Otto::GetMinAngle(int servo_index) const {
+    if (servo_index < 0 || servo_index >= SERVO_COUNT) {
+        return 0;
+    }
+    return servo_min_[servo_index].load();
+}
+
+int Otto::GetMaxAngle(int servo_index) const {
+    if (servo_index < 0 || servo_index >= SERVO_COUNT) {
+        return 180;
+    }
+    return servo_max_[servo_index].load();
+}
+
+void Otto::GetLimits(int min_angles[SERVO_COUNT], int max_angles[SERVO_COUNT]) const {
+    for (int i = 0; i < SERVO_COUNT; i++) {
+        min_angles[i] = servo_min_[i].load();
+        max_angles[i] = servo_max_[i].load();
+    }
+}
+
+int Otto::ClampPosition(int servo_index, int position) const {
+    int min_angle = GetMinAngle(servo_index);
+    int max_angle = GetMaxAngle(servo_index);
+    if (min_angle > max_angle) {
+        std::swap(min_angle, max_angle);
+    }
+    return std::clamp(position, min_angle, max_angle);
+}
+
+int Otto::ClampAmplitude(int servo_index, int center, int amplitude) const {
+    int min_angle = GetMinAngle(servo_index);
+    int max_angle = GetMaxAngle(servo_index);
+    if (min_angle > max_angle) {
+        std::swap(min_angle, max_angle);
+    }
+    int clamped_center = std::clamp(center, min_angle, max_angle);
+    int max_safe_amplitude = std::min(clamped_center - min_angle, max_angle - clamped_center);
+    return std::clamp(amplitude, 0, std::max(0, max_safe_amplitude));
+}
+
+void Otto::ClampCurrentPositions(int time_ms) {
+    int target[SERVO_COUNT];
+    bool needs_move = false;
+    bool was_resting = GetRestState();
+
+    for (int i = 0; i < SERVO_COUNT; i++) {
+        int current = (servo_pins_[i] != -1) ? servo_[i].GetPosition() : servo_initial_[i];
+        int desired = was_resting ? ClampPosition(i, servo_initial_[i]) : ClampPosition(i, current);
+        target[i] = desired;
+        if (servo_pins_[i] != -1 && desired != current) {
+            needs_move = true;
+        }
+    }
+
+    if (needs_move) {
+        MoveServos(std::clamp(time_ms, 100, 1000), target);
+        SetRestState(was_resting);
+    }
 }
 
 ///////////////////////////////////////////////////////////////////
@@ -129,7 +208,7 @@ void Otto::MoveServos(int time, int servo_target[]) {
 
     int target[SERVO_COUNT];
     for (int i = 0; i < SERVO_COUNT; i++) {
-        target[i] = ClampServoTarget(i, servo_target[i]);
+        target[i] = ClampPosition(i, servo_target[i]);
     }
 
     if (time <= 10) {
@@ -144,7 +223,7 @@ void Otto::MoveServos(int time, int servo_target[]) {
 
     int start[SERVO_COUNT];
     for (int i = 0; i < SERVO_COUNT; i++) {
-        start[i] = servo_[i].GetPosition();
+        start[i] = ClampPosition(i, servo_[i].GetPosition());
     }
 
     int steps = std::max(1, time / 10);
@@ -172,7 +251,7 @@ void Otto::MoveSingle(int position, int servo_number) {
         return;
     }
 
-    position = ClampServoTarget(servo_number, position);
+    position = ClampPosition(servo_number, position);
 
     if (GetRestState() == true) {
         SetRestState(false);
@@ -192,8 +271,8 @@ void Otto::OscillateServos(int amplitude[SERVO_COUNT], int offset[SERVO_COUNT], 
     int center[SERVO_COUNT];
     for (int i = 0; i < SERVO_COUNT; i++) {
         if (servo_pins_[i] != -1) {
-            center[i] = ClampServoTarget(i, offset[i]);
-            int safe_amplitude = ClampServoAmplitude(i, center[i], amplitude[i]);
+            center[i] = ClampPosition(i, offset[i]);
+            int safe_amplitude = ClampAmplitude(i, center[i], amplitude[i]);
             servo_[i].SetO(center[i] - 90);
             servo_[i].SetA(safe_amplitude);
             servo_[i].SetT(period);
@@ -242,13 +321,20 @@ void Otto::Execute(int amplitude[SERVO_COUNT], int offset[SERVO_COUNT], int peri
 //-- HOME = Otto at rest position -------------------------------//
 ///////////////////////////////////////////////////////////////////
 void Otto::Home(bool hands_down) {
-    if (is_otto_resting_ == false) {  // Go to rest position only if necessary
-        int max_delta = 0;
-        for (int i = 0; i < SERVO_COUNT; i++) {
-            if (servo_pins_[i] != -1) {
-                max_delta = std::max(max_delta, std::abs(servo_initial_[i] - servo_[i].GetPosition()));
+    bool needs_home = !GetRestState();
+    int max_delta = 0;
+    for (int i = 0; i < SERVO_COUNT; i++) {
+        if (servo_pins_[i] != -1) {
+            int home_target = ClampPosition(i, servo_initial_[i]);
+            int delta = std::abs(home_target - servo_[i].GetPosition());
+            if (delta > 0) {
+                needs_home = true;
+                max_delta = std::max(max_delta, delta);
             }
         }
+    }
+
+    if (needs_home) {  // Go to rest position only if necessary
         int home_time = std::clamp(500 + max_delta * 9, 500, 1700);
         MoveServos(home_time, servo_initial_);
         is_otto_resting_ = true;
@@ -257,13 +343,9 @@ void Otto::Home(bool hands_down) {
     vTaskDelay(pdMS_TO_TICKS(200));
 }
 
-bool Otto::GetRestState() {
-    return is_otto_resting_;
-}
+bool Otto::GetRestState() { return is_otto_resting_; }
 
-void Otto::SetRestState(bool state) {
-    is_otto_resting_ = state;
-}
+void Otto::SetRestState(bool state) { is_otto_resting_ = state; }
 
 ///////////////////////////////////////////////////////////////////
 //-- PREDETERMINED MOTION SEQUENCES -----------------------------//
@@ -283,9 +365,17 @@ void Otto::HandAction(int action, int times, int amount, int period) {
     times = 2 * std::max(3, std::min(100, times));
     amount = std::max(10, std::min(50, amount));
     period = std::max(100, std::min(1000, period));
-    int flap_amount = std::min(amount, 40);
-    const int left_flap_center = 40;
-    const int right_flap_center = 140;
+    const int left_half_swing =
+        std::min(30, (GetMaxAngle(LEFT_PITCH) - GetMinAngle(LEFT_PITCH)) / 2);
+    const int left_wave_center = GetMaxAngle(LEFT_PITCH) - left_half_swing;
+    const int right_half_swing =
+        std::min(30, (GetMaxAngle(RIGHT_PITCH) - GetMinAngle(RIGHT_PITCH)) / 2);
+    const int right_wave_center = GetMinAngle(RIGHT_PITCH) + right_half_swing;
+    const int left_flap_center = (GetMinAngle(LEFT_ROLL) + GetMaxAngle(LEFT_ROLL)) / 2;
+    const int right_flap_center = (GetMinAngle(RIGHT_ROLL) + GetMaxAngle(RIGHT_ROLL)) / 2;
+    const int left_flap_amount = ClampAmplitude(LEFT_ROLL, left_flap_center, std::min(amount, 40));
+    const int right_flap_amount =
+        ClampAmplitude(RIGHT_ROLL, right_flap_center, std::min(amount, 40));
 
     int current_positions[SERVO_COUNT];
     for (int i = 0; i < SERVO_COUNT; i++) {
@@ -335,10 +425,11 @@ void Otto::HandAction(int action, int times, int amount, int period) {
             break;
 
         case 7:  // 挥左手
-            current_positions[LEFT_PITCH] = 150;
+            current_positions[LEFT_PITCH] = left_wave_center;
             MoveServos(period, current_positions);
             for (int i = 0; i < times; i++) {
-                current_positions[LEFT_PITCH] = 150 + (i % 2 == 0 ? -30 : 30);
+                current_positions[LEFT_PITCH] =
+                    left_wave_center + (i % 2 == 0 ? -left_half_swing : left_half_swing);
                 MoveServos(period / 10, current_positions);
                 vTaskDelay(pdMS_TO_TICKS(period / 10));
             }
@@ -347,10 +438,11 @@ void Otto::HandAction(int action, int times, int amount, int period) {
             break;
 
         case 8:  // 挥右手
-            current_positions[RIGHT_PITCH] = 30;
+            current_positions[RIGHT_PITCH] = right_wave_center;
             MoveServos(period, current_positions);
             for (int i = 0; i < times; i++) {
-                current_positions[RIGHT_PITCH] = 30 + (i % 2 == 0 ? 30 : -30);
+                current_positions[RIGHT_PITCH] =
+                    right_wave_center + (i % 2 == 0 ? right_half_swing : -right_half_swing);
                 MoveServos(period / 10, current_positions);
                 vTaskDelay(pdMS_TO_TICKS(period / 10));
             }
@@ -359,12 +451,14 @@ void Otto::HandAction(int action, int times, int amount, int period) {
             break;
 
         case 9:  // 挥双手
-            current_positions[LEFT_PITCH] = 150;
-            current_positions[RIGHT_PITCH] = 30;
+            current_positions[LEFT_PITCH] = left_wave_center;
+            current_positions[RIGHT_PITCH] = right_wave_center;
             MoveServos(period, current_positions);
             for (int i = 0; i < times; i++) {
-                current_positions[LEFT_PITCH] = 150 + (i % 2 == 0 ? -30 : 30);
-                current_positions[RIGHT_PITCH] = 30 + (i % 2 == 0 ? 30 : -30);
+                current_positions[LEFT_PITCH] =
+                    left_wave_center + (i % 2 == 0 ? -left_half_swing : left_half_swing);
+                current_positions[RIGHT_PITCH] =
+                    right_wave_center + (i % 2 == 0 ? right_half_swing : -right_half_swing);
                 MoveServos(period / 10, current_positions);
                 vTaskDelay(pdMS_TO_TICKS(period / 10));
             }
@@ -377,9 +471,9 @@ void Otto::HandAction(int action, int times, int amount, int period) {
             current_positions[LEFT_ROLL] = left_flap_center;
             MoveServos(period, current_positions);
             for (int i = 0; i < times; i++) {
-                current_positions[LEFT_ROLL] = left_flap_center - flap_amount;
+                current_positions[LEFT_ROLL] = left_flap_center - left_flap_amount;
                 MoveServos(period / 10, current_positions);
-                current_positions[LEFT_ROLL] = left_flap_center + flap_amount;
+                current_positions[LEFT_ROLL] = left_flap_center + left_flap_amount;
                 MoveServos(period / 10, current_positions);
             }
             current_positions[LEFT_ROLL] = servo_initial_[LEFT_ROLL];
@@ -390,9 +484,9 @@ void Otto::HandAction(int action, int times, int amount, int period) {
             current_positions[RIGHT_ROLL] = right_flap_center;
             MoveServos(period, current_positions);
             for (int i = 0; i < times; i++) {
-                current_positions[RIGHT_ROLL] = right_flap_center + flap_amount;
+                current_positions[RIGHT_ROLL] = right_flap_center + right_flap_amount;
                 MoveServos(period / 10, current_positions);
-                current_positions[RIGHT_ROLL] = right_flap_center - flap_amount;
+                current_positions[RIGHT_ROLL] = right_flap_center - right_flap_amount;
                 MoveServos(period / 10, current_positions);
             }
             current_positions[RIGHT_ROLL] = servo_initial_[RIGHT_ROLL];
@@ -404,11 +498,11 @@ void Otto::HandAction(int action, int times, int amount, int period) {
             current_positions[RIGHT_ROLL] = right_flap_center;
             MoveServos(period, current_positions);
             for (int i = 0; i < times; i++) {
-                current_positions[LEFT_ROLL] = left_flap_center - flap_amount;
-                current_positions[RIGHT_ROLL] = right_flap_center + flap_amount;
+                current_positions[LEFT_ROLL] = left_flap_center - left_flap_amount;
+                current_positions[RIGHT_ROLL] = right_flap_center + right_flap_amount;
                 MoveServos(period / 10, current_positions);
-                current_positions[LEFT_ROLL] = left_flap_center + flap_amount;
-                current_positions[RIGHT_ROLL] = right_flap_center - flap_amount;
+                current_positions[LEFT_ROLL] = left_flap_center + left_flap_amount;
+                current_positions[RIGHT_ROLL] = right_flap_center - right_flap_amount;
                 MoveServos(period / 10, current_positions);
             }
             current_positions[LEFT_ROLL] = servo_initial_[LEFT_ROLL];
@@ -441,7 +535,7 @@ void Otto::BodyAction(int action, int times, int amount, int period) {
         }
     }
 
-    int body_center = servo_initial_[BODY];
+    int body_center = ClampPosition(BODY, servo_initial_[BODY]);
     int target_angle = body_center;
 
     switch (action) {
@@ -488,7 +582,7 @@ void Otto::HeadAction(int action, int times, int amount, int period) {
         }
     }
 
-    int head_center = 90;  // 头部中心位置
+    int head_center = ClampPosition(HEAD, 90);  // 头部中心位置
 
     switch (action) {
         case 1:                                              // 抬头

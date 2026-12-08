@@ -2,8 +2,8 @@
     Electron Bot机器人控制器 - MCP协议版本
 */
 
-#include <cJSON.h>
 #include <esp_log.h>
+#include <cJSON.h>
 
 #include <algorithm>
 #include <cmath>
@@ -11,6 +11,7 @@
 #include <cstring>
 #include <string>
 
+#include <wifi_manager.h>
 #include "application.h"
 #include "board.h"
 #include "config.h"
@@ -18,7 +19,6 @@
 #include "movements.h"
 #include "sdkconfig.h"
 #include "settings.h"
-#include <wifi_manager.h>
 
 #define TAG "ElectronBotController"
 
@@ -68,8 +68,47 @@ private:
         // 系统动作 21
         ACTION_HOME = 21,  // 复位到初始位置
         ACTION_SERVO_MOVE = 22,
-        ACTION_SERVO_SEQUENCE = 23
+        ACTION_SERVO_SEQUENCE = 23,
+        ACTION_CLAMP_LIMITS = 24
     };
+
+    static const char* ServoFullName(int servo_index) {
+        switch (servo_index) {
+            case RIGHT_PITCH:
+                return "right_pitch";
+            case RIGHT_ROLL:
+                return "right_roll";
+            case LEFT_PITCH:
+                return "left_pitch";
+            case LEFT_ROLL:
+                return "left_roll";
+            case BODY:
+                return "body";
+            case HEAD:
+                return "head";
+            default:
+                return "";
+        }
+    }
+
+    static const char* ServoShortName(int servo_index) {
+        switch (servo_index) {
+            case RIGHT_PITCH:
+                return "rp";
+            case RIGHT_ROLL:
+                return "rr";
+            case LEFT_PITCH:
+                return "lp";
+            case LEFT_ROLL:
+                return "lr";
+            case BODY:
+                return "b";
+            case HEAD:
+                return "h";
+            default:
+                return "";
+        }
+    }
 
     int ServoIndexFromName(const std::string& servo_type) {
         if (servo_type == "right_pitch" || servo_type == "rp") {
@@ -97,46 +136,14 @@ private:
         return std::max(min_value, std::min(max_value, value));
     }
 
-    static int ServoMinAngle(int servo_index) {
-        switch (servo_index) {
-            case RIGHT_ROLL:
-                return 100;
-            case LEFT_ROLL:
-                return 0;
-            case BODY:
-                return 30;
-            case HEAD:
-                return 75;
-            default:
-                return 0;
-        }
+    int ClampServoPosition(int servo_index, int position) const {
+        return electron_bot_.ClampPosition(servo_index, position);
     }
 
-    static int ServoMaxAngle(int servo_index) {
-        switch (servo_index) {
-            case RIGHT_ROLL:
-                return 180;
-            case LEFT_ROLL:
-                return 80;
-            case BODY:
-                return 150;
-            case HEAD:
-                return 105;
-            default:
-                return 180;
-        }
-    }
-
-    static int ClampServoPosition(int servo_index, int position) {
-        return ClampInt(position, ServoMinAngle(servo_index), ServoMaxAngle(servo_index));
-    }
-
-    static void ClampOscillationRange(int amplitude[], int center_angle[]) {
+    void ClampOscillationRange(int amplitude[], int center_angle[]) const {
         for (int i = 0; i < SERVO_COUNT; i++) {
-            center_angle[i] = ClampServoPosition(i, center_angle[i]);
-            int max_safe_amplitude =
-                std::min(center_angle[i] - ServoMinAngle(i), ServoMaxAngle(i) - center_angle[i]);
-            amplitude[i] = ClampInt(amplitude[i], 0, std::max(0, max_safe_amplitude));
+            center_angle[i] = electron_bot_.ClampPosition(i, center_angle[i]);
+            amplitude[i] = electron_bot_.ClampAmplitude(i, center_angle[i], amplitude[i]);
         }
     }
 
@@ -147,7 +154,7 @@ private:
         }
 
         cJSON* item = nullptr;
-        cJSON_ArrayForEach(item, servo_object) {
+        cJSON_ArrayForEach (item, servo_object) {
             if (!cJSON_IsNumber(item) || item->string == nullptr) {
                 continue;
             }
@@ -155,7 +162,8 @@ private:
             int servo_index = ServoIndexFromName(item->string);
             if (servo_index >= 0) {
                 int value = ClampInt(item->valueint, min_value, max_value);
-                values[servo_index] = use_servo_limits ? ClampServoPosition(servo_index, value) : value;
+                values[servo_index] =
+                    use_servo_limits ? ClampServoPosition(servo_index, value) : value;
             }
         }
     }
@@ -201,7 +209,7 @@ private:
                 cJSON* phase_item = cJSON_GetObjectItem(osc_item, "ph");
                 if (cJSON_IsObject(phase_item)) {
                     cJSON* item = nullptr;
-                    cJSON_ArrayForEach(item, phase_item) {
+                    cJSON_ArrayForEach (item, phase_item) {
                         if (!cJSON_IsNumber(item) || item->string == nullptr) {
                             continue;
                         }
@@ -222,8 +230,8 @@ private:
                 float cycles = 5.0f;
                 cJSON* cycles_item = cJSON_GetObjectItem(osc_item, "c");
                 if (cJSON_IsNumber(cycles_item)) {
-                    cycles =
-                        std::max(0.1f, std::min(20.0f, static_cast<float>(cycles_item->valuedouble)));
+                    cycles = std::max(
+                        0.1f, std::min(20.0f, static_cast<float>(cycles_item->valuedouble)));
                 }
 
                 electron_bot_.OscillateServos(amplitude, center_angle, period, phase_diff, cycles);
@@ -307,12 +315,15 @@ private:
                     controller->electron_bot_.GetServoPositions(servo_target);
                     if (params.direction >= 0 && params.direction < SERVO_COUNT) {
                         servo_target[params.direction] =
-                            ClampServoPosition(params.direction, params.amount);
+                            controller->ClampServoPosition(params.direction, params.amount);
                         controller->electron_bot_.MoveServos(ClampInt(params.speed, 100, 3000),
                                                              servo_target);
                     }
                 } else if (params.action_type == ACTION_SERVO_SEQUENCE) {
                     controller->ExecuteServoSequence(params.servo_sequence_json);
+                } else if (params.action_type == ACTION_CLAMP_LIMITS) {
+                    controller->electron_bot_.ClampCurrentPositions(
+                        ClampInt(params.speed, 100, 1000));
                 }
                 controller->is_action_in_progress_ = false;  // 动作执行完毕
             }
@@ -368,12 +379,68 @@ private:
         electron_bot_.SetTrims(right_pitch, right_roll, left_pitch, left_roll, body, head);
     }
 
+    void LoadLimitsFromNVS() {
+        Settings settings("elec_limits", false);
+        int min_angles[SERVO_COUNT];
+        int max_angles[SERVO_COUNT];
+        for (int i = 0; i < SERVO_COUNT; i++) {
+            std::string short_name = ServoShortName(i);
+            int min_val = settings.GetInt(short_name + "_min", Otto::DefaultMinAngle(i));
+            int max_val = settings.GetInt(short_name + "_max", Otto::DefaultMaxAngle(i));
+            min_val = ClampInt(min_val, 0, 180);
+            max_val = ClampInt(max_val, 0, 180);
+            if (min_val > max_val) {
+                std::swap(min_val, max_val);
+            }
+            min_angles[i] = min_val;
+            max_angles[i] = max_val;
+        }
+        electron_bot_.SetLimits(min_angles, max_angles);
+    }
+
+    void SaveServoLimitToNVS(int servo_index, int min_angle, int max_angle) {
+        if (servo_index < 0 || servo_index >= SERVO_COUNT) {
+            return;
+        }
+        Settings settings("elec_limits", true);
+        std::string short_name = ServoShortName(servo_index);
+        settings.SetInt(short_name + "_min", ClampInt(min_angle, 0, 180));
+        settings.SetInt(short_name + "_max", ClampInt(max_angle, 0, 180));
+    }
+
+    void SaveDefaultLimitsToNVS() {
+        Settings settings("elec_limits", true);
+        for (int i = 0; i < SERVO_COUNT; i++) {
+            std::string short_name = ServoShortName(i);
+            settings.SetInt(short_name + "_min", Otto::DefaultMinAngle(i));
+            settings.SetInt(short_name + "_max", Otto::DefaultMaxAngle(i));
+        }
+    }
+
+    cJSON* BuildLimitsJson() const {
+        cJSON* root = cJSON_CreateObject();
+        if (root == nullptr) {
+            return nullptr;
+        }
+        for (int i = 0; i < SERVO_COUNT; i++) {
+            cJSON* item = cJSON_CreateObject();
+            if (item == nullptr) {
+                continue;
+            }
+            cJSON_AddNumberToObject(item, "min", electron_bot_.GetMinAngle(i));
+            cJSON_AddNumberToObject(item, "max", electron_bot_.GetMaxAngle(i));
+            cJSON_AddItemToObject(root, ServoFullName(i), item);
+        }
+        return root;
+    }
+
 public:
     ElectronBotController() {
         electron_bot_.Init(Right_Pitch_Pin, Right_Roll_Pin, Left_Pitch_Pin, Left_Roll_Pin, Body_Pin,
                            Head_Pin);
 
         LoadTrimsFromNVS();
+        LoadLimitsFromNVS();
         action_queue_ = xQueueCreate(10, sizeof(ElectronBotActionParams));
 
         QueueAction(ACTION_HOME, 1, 1000, 0, 0);
@@ -488,7 +555,8 @@ public:
             "self.electron.servo_move",
             "单独调节 ElectronBot 任意舵机到指定绝对角度。servo_type 支持完整名 "
             "right_pitch/right_roll/left_pitch/left_roll/body/head，也支持短键 rp/rr/lp/lr/b/h；"
-            "position 会按安全范围自动裁剪：rp/lp=0-180, rr=100-180, lr=0-80, body=30-150, head=75-105；"
+            "position 会按各舵机当前安全上下限自动裁剪（默认 rp/lp=0-180, rr=100-180, lr=0-80, "
+            "body=30-150, head=75-105，可通过 self.electron.get_limits / set_limits 查询与配置）；"
             "speed 为移动时间 100-3000 毫秒。",
             PropertyList({Property("servo_type", kPropertyTypeString, "head"),
                           Property("position", kPropertyTypeInteger, 90, 0, 180),
@@ -497,7 +565,9 @@ public:
                 std::string servo_type = properties["servo_type"].value<std::string>();
                 int servo_index = ServoIndexFromName(servo_type);
                 if (servo_index < 0) {
-                    return "错误：无效的舵机类型，请使用 right_pitch/right_roll/left_pitch/left_roll/body/head 或 rp/rr/lp/lr/b/h";
+                    return "错误：无效的舵机类型，请使用 "
+                           "right_pitch/right_roll/left_pitch/left_roll/body/head 或 "
+                           "rp/rr/lp/lr/b/h";
                 }
 
                 int position = properties["position"].value<int>();
@@ -510,13 +580,17 @@ public:
             "self.electron.servo_sequences",
             "AI 自编程动作序列。支持分段多次调用，每次发送一个短 JSON 序列并自动排队执行。"
             "舵机短键：rp=右臂pitch, rr=右臂roll, lp=左臂pitch, lr=左臂roll, b=身体旋转, h=头部。"
-            "所有舵机角度都会按安全范围裁剪：rp/lp=0-180, rr=100-180, lr=0-80, b=30-150, h=75-105；"
+            "所有舵机角度都会按各舵机当前安全上下限自动裁剪（可通过 self.electron.get_limits / "
+            "set_limits 查询与配置，默认 rp/lp=0-180, rr=100-180, lr=0-80, b=30-150, h=75-105）；"
             "振荡模式会自动限制振幅，保证中心角±振幅不越界。"
             "格式：sequence 是 JSON 字符串，顶层包含 a 动作数组，可选 d 为序列间延迟毫秒。"
-            "普通动作：{\"s\":{\"rp\":120,\"h\":100},\"v\":800,\"d\":200}，s 是舵机目标角度 0-180，v 是移动时间 100-3000ms。"
-            "振荡动作：{\"osc\":{\"a\":{\"rp\":20},\"o\":{\"rp\":120},\"ph\":{\"lp\":180},\"p\":500,\"c\":4}}，"
+            "普通动作：{\"s\":{\"rp\":120,\"h\":100},\"v\":800,\"d\":200}，s 是舵机目标角度 "
+            "0-180，v 是移动时间 100-3000ms。"
+            "振荡动作：{\"osc\":{\"a\":{\"rp\":20},\"o\":{\"rp\":120},\"ph\":{\"lp\":180},\"p\":"
+            "500,\"c\":4}}，"
             "a 是振幅 0-90，o 是中心角度 0-180，ph 是相位角度，p 是周期，c 是周期数。"
-            "示例：{\"a\":[{\"s\":{\"rp\":120,\"lp\":60},\"v\":800},{\"osc\":{\"a\":{\"rr\":25,\"lr\":25},\"o\":{\"rr\":160,\"lr\":20},\"ph\":{\"lr\":180},\"p\":400,\"c\":5}}]}",
+            "示例：{\"a\":[{\"s\":{\"rp\":120,\"lp\":60},\"v\":800},{\"osc\":{\"a\":{\"rr\":25,"
+            "\"lr\":25},\"o\":{\"rr\":160,\"lr\":20},\"ph\":{\"lr\":180},\"p\":400,\"c\":5}}]}",
             PropertyList({Property("sequence", kPropertyTypeString,
                                    "{\"a\":[{\"s\":{\"h\":100},\"v\":800}]}")}),
             [this](const PropertyList& properties) -> ReturnValue {
@@ -627,6 +701,87 @@ public:
                                ESP_LOGI(TAG, "获取微调设置: %s", result.c_str());
                                return result;
                            });
+
+        // 舵机上下限角度工具
+        mcp_server.AddTool("self.electron.get_limits", "获取所有舵机当前的安全上下限角度范围",
+                           PropertyList(), [this](const PropertyList& properties) -> ToolResult {
+                               (void)properties;
+                               cJSON* limits_json = BuildLimitsJson();
+                               if (limits_json == nullptr) {
+                                   return std::unexpected("构造舵机上下限 JSON 失败");
+                               }
+                               return limits_json;
+                           });
+
+        mcp_server.AddTool("self.electron.set_limits",
+                           "设置单个舵机的安全上下限角度（min_angle 到 max_angle，范围 "
+                           "0-180），防止机械卡死烧毁舵机，设置会永久保存。",
+                           PropertyList({Property("servo_type", kPropertyTypeString, "head"),
+                                         Property("min_angle", kPropertyTypeInteger, 0, 0, 180),
+                                         Property("max_angle", kPropertyTypeInteger, 180, 0, 180)}),
+                           [this](const PropertyList& properties) -> ToolResult {
+                               std::string servo_type =
+                                   properties["servo_type"].value<std::string>();
+                               int servo_index = ServoIndexFromName(servo_type);
+                               if (servo_index < 0) {
+                                   return std::unexpected(
+                                       "错误：无效的舵机类型，请使用 "
+                                       "right_pitch/right_roll/left_pitch/left_roll/body/head 或 "
+                                       "rp/rr/lp/lr/b/h");
+                               }
+
+                               int min_angle = properties["min_angle"].value<int>();
+                               int max_angle = properties["max_angle"].value<int>();
+                               if (min_angle > max_angle) {
+                                   return std::unexpected("错误：min_angle 不能大于 max_angle");
+                               }
+
+                               SaveServoLimitToNVS(servo_index, min_angle, max_angle);
+                               electron_bot_.SetServoLimit(servo_index, min_angle, max_angle);
+                               QueueAction(ACTION_CLAMP_LIMITS, 1, 300, 0, 0);
+
+                               ESP_LOGI(TAG, "设置舵机上下限: %s = [%d, %d]",
+                                        ServoFullName(servo_index), min_angle, max_angle);
+                               cJSON* limits_json = BuildLimitsJson();
+                               if (limits_json == nullptr) {
+                                   return std::unexpected("构造舵机上下限 JSON 失败");
+                               }
+                               return limits_json;
+                           });
+
+        mcp_server.AddTool(
+            "self.electron.reset_limits",
+            "恢复舵机上下限为出厂默认安全范围。servo_type 传 all 恢复全部，或传入单个舵机名/短键。",
+            PropertyList({Property("servo_type", kPropertyTypeString, "all")}),
+            [this](const PropertyList& properties) -> ToolResult {
+                std::string servo_type = properties["servo_type"].value<std::string>();
+                if (servo_type == "all" || servo_type.empty()) {
+                    SaveDefaultLimitsToNVS();
+                    electron_bot_.ResetDefaultLimits();
+                    ESP_LOGI(TAG, "已恢复所有舵机默认上下限");
+                } else {
+                    int servo_index = ServoIndexFromName(servo_type);
+                    if (servo_index < 0) {
+                        return std::unexpected(
+                            "错误：无效的舵机类型，请使用 all 或 "
+                            "right_pitch/right_roll/left_pitch/left_roll/body/head 或 "
+                            "rp/rr/lp/lr/b/h");
+                    }
+                    int min_angle = Otto::DefaultMinAngle(servo_index);
+                    int max_angle = Otto::DefaultMaxAngle(servo_index);
+                    SaveServoLimitToNVS(servo_index, min_angle, max_angle);
+                    electron_bot_.SetServoLimit(servo_index, min_angle, max_angle);
+                    ESP_LOGI(TAG, "已恢复舵机 %s 默认上下限: [%d, %d]", ServoFullName(servo_index),
+                             min_angle, max_angle);
+                }
+
+                QueueAction(ACTION_CLAMP_LIMITS, 1, 300, 0, 0);
+                cJSON* limits_json = BuildLimitsJson();
+                if (limits_json == nullptr) {
+                    return std::unexpected("构造舵机上下限 JSON 失败");
+                }
+                return limits_json;
+            });
 
         mcp_server.AddTool("self.battery.get_level", "获取机器人电池电量和充电状态", PropertyList(),
                            [](const PropertyList& properties) -> ReturnValue {
