@@ -421,6 +421,9 @@ void McpServer::DoToolCall(McpRequestContext context, std::shared_ptr<McpTool> t
                          value->valuedouble >= INT_MIN && value->valuedouble <= INT_MAX))) {
                 validation = argument.set_value<int>(value->valueint);
                 found = true;
+            } else if (argument.type() == kPropertyTypeNumber && cJSON_IsNumber(value)) {
+                validation = argument.set_value<double>(value->valuedouble);
+                found = true;
             } else if (argument.type() == kPropertyTypeString && cJSON_IsString(value)) {
                 validation = argument.set_value<std::string>(value->valuestring);
                 found = true;

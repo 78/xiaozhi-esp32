@@ -254,6 +254,13 @@ class McpServerTest(unittest.TestCase):
                         [](const PropertyList& args) -> ToolResult {
                             return args["value"].value<int>();
                         });
+                    server.AddTool("test.number", "Return number",
+                        PropertyList({Property("value", kPropertyTypeNumber, 0.5, -1.0, 1.0)}),
+                        [](const PropertyList& args) -> ToolResult {
+                            char text[32];
+                            snprintf(text, sizeof(text), "%g", args["value"].value<double>());
+                            return std::string(text);
+                        });
                     server.AddTool("test.image", "Return image", PropertyList(),
                         [](const PropertyList&) -> ToolResult {
                             return new ImageContent("image/jpeg", "abc");
@@ -284,6 +291,30 @@ class McpServerTest(unittest.TestCase):
                         server.AddTool("page." + std::to_string(i), std::string(700, 'x'), PropertyList(),
                             [](const PropertyList&) -> ToolResult { return true; });
                     }
+                }
+                if (mode == "numbers") {
+                    server.AddTool("test.sum_bounds", "Number bounded below by 0.1 + 0.2",
+                        PropertyList({Property("value", kPropertyTypeNumber, 0.1 + 0.2, 1.0)}),
+                        [](const PropertyList&) -> ToolResult { return true; });
+                    // Mixed integer and floating-point literals.
+                    server.AddTool("test.mixed", "Mixed literals",
+                        PropertyList({Property("gain", kPropertyTypeNumber, 0.5, 0, 1),
+                                      Property("lower", kPropertyTypeNumber, 0, 0.5)}),
+                        [](const PropertyList&) -> ToolResult { return true; });
+                }
+                if (mode == "property-api") {
+                    Property gain("gain", kPropertyTypeNumber, 0.0, 1.0);
+                    if (!gain.has_range() || gain.number_min_value() != 0.0 ||
+                        gain.number_max_value() != 1.0) return 1;
+                    Property half("half", kPropertyTypeNumber, 0, 0.5);
+                    if (!half.has_range() || half.number_max_value() != 0.5) return 2;
+                    if (!gain.set_value(1) || gain.value<double>() != 1.0) return 3;
+                    if (gain.set_value(2) || gain.value<double>() != 1.0) return 4;
+                    if (!gain.set_value(0.25) || gain.value<double>() != 0.25) return 5;
+                    Property integer("count", kPropertyTypeInteger, 0, 10);
+                    if (!integer.has_range() || integer.max_value() != 10) return 6;
+                    std::cout << "custom\t{\"property_api\":\"ok\"}\n";
+                    return 0;
                 }
                 if (mode == "oversize") {
                     server.AddTool("oversize", std::string(9000, 'x'), PropertyList(),
@@ -638,6 +669,53 @@ class McpServerTest(unittest.TestCase):
             self.modern(2, "tools/call", {"name": "test.integer", "arguments": {"value": 4}})])
         self.assertEqual(bad["error"]["code"], -32602)
         self.assertEqual(good["result"]["content"][0]["text"], "4")
+
+    def test_number_accepts_fractions_within_range(self):
+        legacy, integer, default, modern = self.responses([
+            self.call(1, "test.number", {"value": 0.295}),
+            self.call(2, "test.number", {"value": -1}),
+            self.call(3, "test.number", {}),
+            self.modern(4, "tools/call", {"name": "test.number", "arguments": {"value": 0.25}})])
+        self.assertEqual(legacy["result"]["content"][0]["text"], "0.295")
+        self.assertEqual(integer["result"]["content"][0]["text"], "-1")
+        self.assertEqual(default["result"]["content"][0]["text"], "0.5")
+        self.assertEqual(modern["result"]["content"][0]["text"], "0.25")
+
+    def test_number_rejects_out_of_range_non_finite_and_strings(self):
+        above, below, infinite, text = self.responses([
+            self.call(1, "test.number", {"value": 1.5}),
+            self.call(2, "test.number", {"value": -1.25}),
+            # cJSON reads 1e999 as infinity.
+            '{"jsonrpc":"2.0","id":3,"method":"tools/call",'
+            '"params":{"name":"test.number","arguments":{"value":1e999}}}',
+            self.call(4, "test.number", {"value": "0.5"})])
+        self.assert_error(above, 1, -32602, "Property 'value': value 1.5 exceeds maximum 1")
+        self.assert_error(below, 2, -32602, "Property 'value': value -1.25 is below minimum -1")
+        self.assert_error(infinite, 3, -32602, "Property 'value': value must be a finite number")
+        self.assert_error(text, 4, -32602, "Invalid type for argument: value")
+
+    def test_number_schema(self):
+        listing, = self.responses([self.modern(1)])
+        tool, = [t for t in listing["result"]["tools"] if t["name"] == "test.number"]
+        self.assertEqual(tool["inputSchema"]["properties"]["value"],
+                         {"type": "number", "default": 0.5, "minimum": -1, "maximum": 1})
+        self.assertNotIn("value", tool["inputSchema"].get("required", []))
+
+    def test_number_advertised_bounds_are_accepted(self):
+        listing, = self.responses([self.modern(1)], mode="numbers")
+        tools = {t["name"]: t for t in listing["result"]["tools"]}
+        minimum = tools["test.sum_bounds"]["inputSchema"]["properties"]["value"]["minimum"]
+        self.assertEqual(minimum, 0.1 + 0.2)
+        call, = self.responses([self.call(2, "test.sum_bounds", {"value": minimum})],
+                               mode="numbers")
+        self.assertNotIn("error", call)
+        self.assertEqual(tools["test.mixed"]["inputSchema"]["properties"],
+                         {"gain": {"type": "number", "default": 0.5, "minimum": 0, "maximum": 1},
+                          "lower": {"type": "number", "minimum": 0, "maximum": 0.5}})
+
+    def test_number_property_api(self):
+        result, = self.responses([], mode="property-api", expected_count=1)
+        self.assertEqual(result, {"property_api": "ok"})
 
     def test_modern_image_uses_standard_content_shape(self):
         legacy, modern = self.responses([self.call(1, "test.image", {}),

@@ -42,7 +42,7 @@ void AddUserOnlyTool(
 
 - `name` - unique identifier. A `module.action` naming style works well.
 - `description` - natural-language description; used by the AI to decide when to call the tool.
-- `properties` - input parameters. Supported property types are boolean, integer, and string, with optional min/max and default values.
+- `properties` - input parameters. Supported property types are boolean, integer, number, and string, with optional min/max and default values. A `kPropertyTypeNumber` property is a JSON Schema `number`: it accepts any finite value, including fractions, and the callback reads it with `value<double>()`, for example `Property("gain", kPropertyTypeNumber, 0.0, 1.0)`.
 - `callback` - implementation. Return values may be `bool`, `int`, or `std::string`.
 
 ## Example (ESP-Hi)
