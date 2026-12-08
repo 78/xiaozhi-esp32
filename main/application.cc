@@ -1123,7 +1123,13 @@ void Application::ShowStartupWakeWordHint() {
     }
 
     std::string words;
-    if (CONFIG_WAKE_WORD_DISPLAY_NAME[0] != '\0') {
+    // The configured phrase belongs to a specific model. A replacement assets
+    // package can load a different one, and the hint must not advertise a
+    // phrase the device no longer answers to.
+    const bool display_name_matches_model =
+        CONFIG_WAKE_WORD_MODEL_ID[0] == '\0' ||
+        audio_service_.GetWakeWordModelName() == CONFIG_WAKE_WORD_MODEL_ID;
+    if (CONFIG_WAKE_WORD_DISPLAY_NAME[0] != '\0' && display_name_matches_model) {
         // A human-readable phrase configured at build time. The words parsed
         // from the model metadata are internal identifiers for recent models.
         words = CONFIG_WAKE_WORD_DISPLAY_NAME;

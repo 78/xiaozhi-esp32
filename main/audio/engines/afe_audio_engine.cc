@@ -75,6 +75,7 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     if (models_ != nullptr && models_->num > 0) {
         wakenet_model_name = esp_srmodel_filter(models_, ESP_WN_PREFIX, nullptr);
         multinet_model_name = esp_srmodel_filter(models_, ESP_MN_PREFIX, nullptr);
+        wake_word_model_name_ = wakenet_model_name != nullptr ? wakenet_model_name : "";
         for (int i = 0; i < models_->num; ++i) {
             ESP_LOGI(TAG, "Model %d: %s", i, models_->model_name[i]);
         }
@@ -319,6 +320,10 @@ bool AfeAudioEngine::HasWakeWord() const { return wake_detector_ != WakeDetector
 
 std::vector<std::string> AfeAudioEngine::GetWakeWords() const {
     return custom_wake_word_ ? custom_wake_word_->GetWakeWords() : wake_words_;
+}
+
+std::string AfeAudioEngine::GetWakeWordModelName() const {
+    return wake_word_model_name_;
 }
 
 bool AfeAudioEngine::IsWakeWordDetectionEnabled() const {

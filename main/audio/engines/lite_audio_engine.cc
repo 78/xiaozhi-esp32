@@ -16,8 +16,11 @@ bool LiteAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms, srmod
     frame_samples_ = frame_duration_ms * 16000 / 1000;
     output_buffer_.reserve(frame_samples_);
 
-    should_have_wake_word_ = models_list != nullptr &&
-        esp_srmodel_filter(models_list, ESP_WN_PREFIX, nullptr) != nullptr;
+    char* wakenet_model_name = models_list != nullptr
+        ? esp_srmodel_filter(models_list, ESP_WN_PREFIX, nullptr)
+        : nullptr;
+    wake_word_model_name_ = wakenet_model_name != nullptr ? wakenet_model_name : "";
+    should_have_wake_word_ = wakenet_model_name != nullptr;
 #if CONFIG_USE_ESP_WAKE_WORD
     should_have_wake_word_ = should_have_wake_word_ || models_list == nullptr;
 #endif
@@ -81,6 +84,10 @@ bool LiteAudioEngine::HasWakeWord() const {
 std::vector<std::string> LiteAudioEngine::GetWakeWords() const {
     std::lock_guard<std::mutex> lock(wake_word_mutex_);
     return wake_word_ ? wake_word_->GetWakeWords() : std::vector<std::string>{};
+}
+
+std::string LiteAudioEngine::GetWakeWordModelName() const {
+    return wake_word_model_name_;
 }
 
 bool LiteAudioEngine::IsWakeWordDetectionEnabled() const {

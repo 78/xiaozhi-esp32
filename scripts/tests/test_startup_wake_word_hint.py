@@ -70,6 +70,7 @@ class StartupWakeWordHintTests(unittest.TestCase):
             #define ESP_LOGE(...) ((void)0)
             #define ESP_ERROR_CHECK(call) assert((call) == 0)
             #define CONFIG_WAKE_WORD_DISPLAY_NAME ""
+            #define CONFIG_WAKE_WORD_MODEL_ID "wn10_ru_privetesp"
             constexpr uint32_t MAIN_EVENT_STATE_CHANGED = 1 << 12;
             constexpr uint32_t MAIN_EVENT_STARTUP_HINT_TIMEOUT = 1 << 14;
             uint32_t xEventGroupGetBits(const uint32_t* events) { return *events; }
@@ -117,6 +118,8 @@ class StartupWakeWordHintTests(unittest.TestCase):
                 bool running = true;
                 std::vector<std::string> words = {"Hi,ESP", "", "Hi,ESP", "Alexa"};
                 bool IsWakeWordRunning() const { return running; }
+                std::string model_name = "wn10_ru_privetesp";
+                std::string GetWakeWordModelName() const { return model_name; }
                 std::vector<std::string> GetWakeWords() const { return words; }
             };
             class Display {
@@ -256,6 +259,7 @@ class StartupWakeWordHintTests(unittest.TestCase):
             #define ESP_LOGE(...) ((void)0)
             #define ESP_ERROR_CHECK(call) assert((call) == 0)
             #define CONFIG_WAKE_WORD_DISPLAY_NAME "Привет, Бипс"
+            #define CONFIG_WAKE_WORD_MODEL_ID "wn10_ru_privetesp"
             constexpr uint32_t MAIN_EVENT_STATE_CHANGED = 1 << 12;
             constexpr uint32_t MAIN_EVENT_STARTUP_HINT_TIMEOUT = 1 << 14;
             uint32_t xEventGroupGetBits(const uint32_t* events) { return *events; }
@@ -293,6 +297,8 @@ class StartupWakeWordHintTests(unittest.TestCase):
                 bool running = true;
                 std::vector<std::string> words = {"privetespru"};
                 bool IsWakeWordRunning() const { return running; }
+                std::string model_name = "wn10_ru_privetesp";
+                std::string GetWakeWordModelName() const { return model_name; }
                 std::vector<std::string> GetWakeWords() const { return words; }
             };
             class Display {
@@ -339,6 +345,18 @@ class StartupWakeWordHintTests(unittest.TestCase):
                 // The configured phrase replaces the model's internal id.
                 assert(display->messages[0].second.find("Привет, Бипс") != std::string::npos);
                 assert(display->messages[0].second.find("privetespru") == std::string::npos);
+
+                // A replacement assets package can load another model; the hint
+                // must fall back to the parsed words instead of showing a phrase
+                // the device no longer answers to.
+                display->messages.clear();
+                Application replaced;
+                replaced.pending_startup_wake_word_hint_ = true;
+                replaced.audio_service_.model_name = "wn9_other";
+                replaced.ShowStartupWakeWordHint();
+                assert(display->messages.size() == 1);
+                assert(display->messages[0].second.find("privetespru") != std::string::npos);
+                assert(display->messages[0].second.find("Привет, Бипс") == std::string::npos);
             }
         '''
         driver = textwrap.dedent(platform).replace("ENGLISH_TEMPLATE", json.dumps(english, ensure_ascii=False))
