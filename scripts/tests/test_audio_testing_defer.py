@@ -50,7 +50,7 @@ class AudioTestingDeferTests(unittest.TestCase):
                 "void Application::PlayAudioTestingCue()",
                 "void Application::BeginAudioTestingRecording()",
                 "void Application::StopAudioTesting()",
-                "void Application::OnAudioTestingTick()",
+                "void Application::OnAudioTestingTick(uint32_t session)",
             )
         )
         return self.PRELUDE + methods + self.SCENARIOS
@@ -113,12 +113,17 @@ esp_timer_handle_t* esp_timer_stop(esp_timer_handle_t*) { return nullptr; }
 esp_timer_handle_t* esp_timer_start_periodic(esp_timer_handle_t*, uint64_t) {
     return nullptr;
 }
+esp_timer_handle_t* esp_timer_start_once(esp_timer_handle_t*, uint64_t) {
+    return nullptr;
+}
 
 struct AudioServiceStub {
     bool playback_idle = true;
+    bool output_drained = true;
     std::vector<std::string> played_sounds;
     std::vector<bool> testing_enabled;
     bool IsPlaybackIdle() { return playback_idle; }
+    bool IsPlaybackOutputDrained() { return output_drained; }
     void PlaySound(const std::string_view& sound) {
         played_sounds.emplace_back(sound);
     }
@@ -135,6 +140,8 @@ public:
     AudioServiceStub audio_service_;
     NotifyPlayerStub notify_player_;
     esp_timer_handle_t* audio_testing_timer_handle_ = nullptr;
+    esp_timer_handle_t* playback_drain_retry_timer_ = nullptr;
+    uint32_t audio_testing_session_ = 0;
     int64_t audio_testing_start_ms_ = 0;
     bool pending_audio_testing_start_ = false;
     bool pending_audio_testing_cue_ = false;
@@ -151,7 +158,7 @@ public:
     void PlayAudioTestingCue();
     void BeginAudioTestingRecording();
     void StopAudioTesting();
-    void OnAudioTestingTick();
+    void OnAudioTestingTick(uint32_t session);
 };
 
 '''
@@ -230,7 +237,51 @@ void test_stop_during_cue_phase_cancels() {
     assert(app.audio_service_.testing_enabled[0] == false);
 }
 
+// A queued countdown callback from the previous session must not stop the
+// next session while it is still waiting for its cue (review point 1).
+void test_stale_tick_does_not_stop_the_next_session() {
+    Application app;
+    app.StartAudioTesting();
+    app.HandlePlaybackDrainedEvent();  // cue played, recording armed
+    app.HandlePlaybackDrainedEvent();  // recording started
+    const uint32_t first_session = app.audio_testing_session_;
+    app.StopAudioTesting();
+    // A new session starts while its cue is still pending.
+    app.StartAudioTesting();
+    assert(app.pending_audio_testing_start_);
+    // A tick queued by the previous session runs now; once the device has been
+    // up for 10 seconds it used to see elapsed > limit and stop the new test.
+    fake_time_us += (AUDIO_TESTING_MAX_DURATION_MS + 5000) * 1000;
+    app.OnAudioTestingTick(first_session);
+    assert(app.GetDeviceState() == kDeviceStateAudioTesting);
+    assert(app.pending_audio_testing_start_);
+    // Ticks that run while the cue is pending are ignored even when they carry
+    // the current session id: the recording timestamp is still zero.
+    app.OnAudioTestingTick(app.audio_testing_session_);
+    assert(app.GetDeviceState() == kDeviceStateAudioTesting);
+    assert(app.pending_audio_testing_start_);
+}
+
+// The recording start waits for the speaker output to physically finish: the
+// drained event can precede the end of the TX DMA (review point 2).
+void test_recording_start_waits_for_the_speaker_output() {
+    Application app;
+    app.StartAudioTesting();  // cue queued behind nothing
+    assert(app.pending_audio_testing_start_);
+    app.audio_service_.output_drained = false;
+    app.HandlePlaybackDrainedEvent();
+    assert(app.audio_service_.testing_enabled.empty());  // still waiting
+    app.audio_service_.output_drained = true;
+    app.HandlePlaybackDrainedEvent();
+    assert(app.audio_service_.testing_enabled.size() == 1);
+    assert(app.audio_service_.testing_enabled[0] == true);
+}
+
 int main() {
+    reset_display();
+    test_stale_tick_does_not_stop_the_next_session();
+    reset_display();
+    test_recording_start_waits_for_the_speaker_output();
     reset_display();
     test_start_while_replay_queued_defers_cue();
     reset_display();
