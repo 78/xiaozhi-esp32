@@ -4,8 +4,8 @@
 #include <string>
 #include "sd_protocol_types.h"
 
-#define CONFIG_ENABLE_INTERNAL_PULLUP   false     // 后续是否启用内部上拉
-#define CONFIG_DEFAULT_MOUNT_POINT      "/sdcard" // 默认挂载点
+#define CONFIG_ENABLE_INTERNAL_PULLUP   false       // JiuChuan-S3板上有外部上拉（移植时需确认，如没有则启用该配置）
+#define CONFIG_DEFAULT_MOUNT_POINT      "/sdcard"   // 默认挂载点
 
 class SdCard {
 public:

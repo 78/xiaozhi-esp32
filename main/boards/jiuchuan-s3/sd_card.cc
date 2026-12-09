@@ -38,7 +38,7 @@ bool SdCard::Init()
     // 关闭 4/8 线模式，确保 1-bit 模式
     host.flags = (host.flags & ~(SDMMC_HOST_FLAG_4BIT | SDMMC_HOST_FLAG_8BIT))
                | SDMMC_HOST_FLAG_1BIT;
-    host.max_freq_khz = SDMMC_FREQ_HIGHSPEED;   // 默认 20MHz，挂载不稳时先降到 SDMMC_FREQ_PROBING
+    host.max_freq_khz = SDMMC_FREQ_HIGHSPEED;       // 默认 40MHz
 
     // 默认插槽配置，强调设置 1-bit 模式
     sdmmc_slot_config_t slot_config = SDMMC_SLOT_CONFIG_DEFAULT();
@@ -56,9 +56,8 @@ bool SdCard::Init()
     slot_config.cd = SDMMC_SLOT_NO_CD;
     slot_config.wp = SDMMC_SLOT_NO_WP;
 
-    // 板上没有外部上拉，先借用内部上拉（约 45k，高速下偏弱，最好补 10k 外部上拉）
     #if CONFIG_ENABLE_INTERNAL_PULLUP
-    slot_config.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP; 
+        slot_config.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP; 
     #endif
 
     // 文件系统挂载
