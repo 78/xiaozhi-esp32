@@ -323,7 +323,11 @@ std::vector<std::string> AfeAudioEngine::GetWakeWords() const {
 }
 
 std::string AfeAudioEngine::GetWakeWordModelName() const {
-    return wake_word_model_name_;
+    // Expose the WakeNet id only when WakeNet is the active detector. When the
+    // model list carries a MultiNet model it takes precedence, and the startup
+    // hint must fall back to the phrases MultiNet reports instead of
+    // advertising a WakeNet phrase the device does not answer to.
+    return wake_detector_ == WakeDetector::kWakeNet ? wake_word_model_name_ : std::string{};
 }
 
 bool AfeAudioEngine::IsWakeWordDetectionEnabled() const {
