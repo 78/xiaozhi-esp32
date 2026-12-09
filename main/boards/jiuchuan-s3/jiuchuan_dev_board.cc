@@ -343,7 +343,7 @@ private:
         auto& mcp_server = McpServer::GetInstance();
 
         Property path_prop("path", kPropertyTypeString, std::string("/"));
-        path_prop.SetMaxLength(96);
+        path_prop.SetMaxLength(255);
 
         PropertyList props;
         props.AddProperty(path_prop);
@@ -369,11 +369,11 @@ private:
                     return std::unexpected("No such directory on the TF card: " + path);
                 }
 
-                // 一次最多约 1.5 KB：够放十几个中文长名，又不至于把模型上下文撑爆
                 std::string entries_json;
                 size_t      count = 0;
-                const bool  more  = sd_card_.ListDir(path, entries_json, 1440, count,
-                                                     static_cast<size_t>(index));
+                // 本次最多读4Kb的容量
+                const bool  more  = sd_card_.ListDir(path, entries_json, 4096, count, static_cast<size_t>(index));
+                ESP_LOGW(TAG, "ListDir: %s", entries_json.c_str());
 
                 CJsonUniquePtr result(cJSON_CreateObject());
                 if (result == nullptr) {
