@@ -552,6 +552,13 @@ elseif(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_C5_TOUCH_LCD_3_5)
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_20_4)
     set(BUILTIN_ICON_FONT font_material_symbols_20_4)
     set(DEFAULT_EMOJI_COLLECTION noto-color-emoji_64)
+elseif(CONFIG_BOARD_TYPE_SEEED_XIAO_ESP32_C6)
+    set(BOARD_DIR "seeed/xiao-esp32-c6")
+    set(BUILTIN_TEXT_FONT font_noto_sans_basic_14_1)
+    set(BUILTIN_ICON_FONT font_material_symbols_14_1)
+    # This board instantiates OledDisplay, not EmoteDisplay. Avoid linking the
+    # unused emote renderer and its bundled Maison Neue/Puhui font assets.
+    list(REMOVE_ITEM SOURCES "display/emote_display.cc")
 elseif(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_C6_EPAPER_1_54)
     set(BOARD_DIR "waveshare/esp32-c6-epaper-1.54")
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_20_4)

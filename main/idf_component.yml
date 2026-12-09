@@ -86,7 +86,12 @@ dependencies:
   esp_lvgl_port: ~2.9.0
   espressif/esp_io_expander_tca95xx_16bit: ^2.0.2
   espressif2022/image_player: ^1.1.1
-  espressif2022/esp_emote_expression: ^1.0.2
+  espressif2022/esp_emote_expression:
+    version: ^1.0.2
+    # The XIAO ESP32-C6 board uses OledDisplay and does not need the emote
+    # renderer (which compiles the vendor Maison Neue/Puhui font assets).
+    rules:
+    - if: target not in [esp32c6] || $CONFIG{BOARD_TYPE_SEEED_XIAO_ESP32_C6} != True
   espressif/esp_mmap_assets: ^1.4.0
   txp666/otto-emoji-gif-component:
     version: ^1.4.0

@@ -1,0 +1,16 @@
+{
+    "manufacturer": "seeed",
+    "type": "xiao-esp32-c6",
+    "target": "esp32c6",
+    "builds": [
+        {
+            "name": "xiao-esp32-c6",
+            "wake_word": "wn9s_hilexin",
+            "sdkconfig_append": [
+                "CONFIG_LANGUAGE_JA_JP=y",
+                "CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y",
+                "CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=\"partitions/v2/4m.csv\""
+            ]
+        }
+    ]
+}
