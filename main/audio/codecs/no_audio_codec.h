@@ -5,12 +5,17 @@
 
 #include <driver/gpio.h>
 #include <driver/i2s_pdm.h>
+#include <atomic>
 #include <mutex>
 
 class NoAudioCodec : public AudioCodec {
 protected:
     std::mutex data_if_mutex_;
+    std::atomic<int64_t> tx_written_bytes_{0};
+    std::atomic<int64_t> tx_sent_bytes_{0};
 
+    void TrackTxSent(i2s_chan_handle_t tx);
+    bool IsOutputDrained() const override;
     virtual int Write(const int16_t* data, int samples) override;
     virtual int Read(int16_t* dest, int samples) override;
     virtual void EnableInput(bool enable) override;

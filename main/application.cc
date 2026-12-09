@@ -51,13 +51,26 @@ Application::Application() : notify_player_(audio_service_) {
         .callback =
             [](void* arg) {
                 Application* app = (Application*)arg;
-                app->Schedule([app]() { app->OnAudioTestingTick(); });
+                const uint32_t session = app->audio_testing_session_;
+                app->Schedule([app, session]() { app->OnAudioTestingTick(session); });
             },
         .arg = this,
         .dispatch_method = ESP_TIMER_TASK,
         .name = "audio_test_tick",
         .skip_unhandled_events = true};
     esp_timer_create(&audio_testing_timer_args, &audio_testing_timer_handle_);
+
+    esp_timer_create_args_t playback_drain_retry_args = {
+        .callback =
+            [](void* arg) {
+                Application* app = (Application*)arg;
+                xEventGroupSetBits(app->event_group_, MAIN_EVENT_PLAYBACK_DRAINED);
+            },
+        .arg = this,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "playback_drain_retry",
+        .skip_unhandled_events = true};
+    esp_timer_create(&playback_drain_retry_args, &playback_drain_retry_timer_);
 }
 
 Application::~Application() {
@@ -936,6 +949,14 @@ void Application::HandleStopListeningEvent() {
 }
 
 void Application::HandlePlaybackDrainedEvent() {
+    if (!audio_service_.IsPlaybackOutputDrained()) {
+        // MAIN_EVENT_PLAYBACK_DRAINED fires when the software queues empty and
+        // the final codec write returns, but the last samples can still be in
+        // the TX DMA (I2S boards). Re-check shortly so the recording cannot
+        // capture the tail of the cue.
+        esp_timer_start_once(playback_drain_retry_timer_, 20 * 1000);
+        return;
+    }
     if (audio_service_.IsPlaybackIdle()) {
         notify_player_.OnPlaybackDrained();
     }
@@ -983,9 +1004,10 @@ void Application::PlayAudioTestingCue() {
 }
 
 void Application::BeginAudioTestingRecording() {
+    ++audio_testing_session_;
     audio_testing_start_ms_ = esp_timer_get_time() / 1000;
     audio_service_.EnableAudioTesting(true);
-    OnAudioTestingTick();
+    OnAudioTestingTick(audio_testing_session_);
     esp_timer_start_periodic(audio_testing_timer_handle_, 1000 * 1000);
 }
 
@@ -1006,7 +1028,13 @@ void Application::StopAudioTesting() {
     }
 }
 
-void Application::OnAudioTestingTick() {
+void Application::OnAudioTestingTick(uint32_t session) {
+    if (session != audio_testing_session_ || audio_testing_start_ms_ == 0) {
+        // A queued tick from a previous session, or a tick that ran while this
+        // session was still waiting for its cue (the recording timestamp is not
+        // set yet). Neither may touch the countdown of the current session.
+        return;
+    }
     if (GetDeviceState() != kDeviceStateAudioTesting) {
         esp_timer_stop(audio_testing_timer_handle_);
         return;

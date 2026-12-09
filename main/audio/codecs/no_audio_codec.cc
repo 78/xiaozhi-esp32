@@ -71,6 +71,7 @@ NoAudioCodecDuplex::NoAudioCodecDuplex(int input_sample_rate, int output_sample_
         }
     };
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(tx_handle_, &std_cfg));
+    TrackTxSent(tx_handle_);
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(rx_handle_, &std_cfg));
     ESP_LOGI(TAG, "Duplex channels created");
 }
@@ -132,6 +133,7 @@ NoAudioCodecSimplex::NoAudioCodecSimplex(int input_sample_rate, int output_sampl
         }
     };
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(tx_handle_, &std_cfg));
+    TrackTxSent(tx_handle_);
 
     // Create a new channel for MIC
     chan_cfg.id = XIAOZHI_I2S_PORT(1);
@@ -201,6 +203,7 @@ NoAudioCodecSimplex::NoAudioCodecSimplex(int input_sample_rate, int output_sampl
         }
     };
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(tx_handle_, &std_cfg));
+    TrackTxSent(tx_handle_);
 
     // Create a new channel for MIC
     chan_cfg.id = XIAOZHI_I2S_PORT(1);
@@ -213,6 +216,20 @@ NoAudioCodecSimplex::NoAudioCodecSimplex(int input_sample_rate, int output_sampl
     std_cfg.gpio_cfg.din = mic_din;
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(rx_handle_, &std_cfg));
     ESP_LOGI(TAG, "Simplex channels created");
+}
+
+void NoAudioCodec::TrackTxSent(i2s_chan_handle_t tx) {
+    i2s_event_callbacks_t callbacks = {};
+    callbacks.on_sent = [](i2s_chan_handle_t, i2s_event_data_t* event, void* user) -> bool {
+        // ISR context: a TX DMA buffer has physically left the codec.
+        static_cast<NoAudioCodec*>(user)->tx_sent_bytes_ += event->size;
+        return false;
+    };
+    ESP_ERROR_CHECK(i2s_channel_register_event_callback(tx, &callbacks, this));
+}
+
+bool NoAudioCodec::IsOutputDrained() const {
+    return tx_sent_bytes_ >= tx_written_bytes_;
 }
 
 int NoAudioCodec::Write(const int16_t* data, int samples) {
@@ -235,6 +252,7 @@ int NoAudioCodec::Write(const int16_t* data, int samples) {
 
     size_t bytes_written;
     ESP_ERROR_CHECK(i2s_channel_write(tx_handle_, buffer.data(), samples * sizeof(int32_t), &bytes_written, portMAX_DELAY));
+    tx_written_bytes_ += bytes_written;
     return bytes_written / sizeof(int32_t);
 }
 
@@ -276,7 +294,11 @@ void NoAudioCodec::EnableOutput(bool enable) {
     if (enable) {
         ESP_ERROR_CHECK(i2s_channel_enable(tx_handle_));
     } else {
+        // Disabling stops the hardware and drops pending TX DMA, so nothing
+        // is left playing and the drained accounting restarts empty.
         ESP_ERROR_CHECK(i2s_channel_disable(tx_handle_));
+        tx_written_bytes_ = 0;
+        tx_sent_bytes_ = 0;
     }
     AudioCodec::EnableOutput(enable);
 }

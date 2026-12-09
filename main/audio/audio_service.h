@@ -126,6 +126,9 @@ public:
     std::unique_ptr<AudioStreamPacket> PopWakeWordPacket();
     const std::string& GetLastWakeWord() const;
     std::vector<std::string> GetWakeWords() const;
+    // True when the codec has physically finished the speaker output (TX DMA
+    // drained), not only when the software queues are empty.
+    bool IsPlaybackOutputDrained() const;
     bool IsVoiceDetected() const { return voice_detected_; }
     bool IsIdle();
     bool IsPlaybackIdle();

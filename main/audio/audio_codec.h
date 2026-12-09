@@ -35,6 +35,12 @@ public:
     virtual void EnableOutput(bool enable);
 
     virtual void OutputData(std::vector<int16_t>& data);
+    // True when every sample passed to Write() has physically left the
+    // speaker. i2s_channel_write() returns once the data reaches the TX DMA,
+    // so the software queues can drain before the audible end of playback.
+    // Raw I2S backends track TX DMA completion; codec-chip backends write
+    // through esp_codec_dev and keep the software-drain semantics.
+    virtual bool IsOutputDrained() const { return true; }
     virtual bool InputData(std::vector<int16_t>& data);
     virtual void Start();
 
