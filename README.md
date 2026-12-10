@@ -87,6 +87,17 @@ idf.py -p PORT flash monitor
 
 この4 MBパーティション構成にはOTA用の2つ目のアプリ領域がありません。ファームウェアの更新はUSBシリアル経由で行います。
 
+### ブラウザからの書き込み
+
+購入者向けのブラウザ書き込みページを `docs/installer/` に用意しています。GitHub Pagesを `main` ブランチの `/docs` から公開すると、次のURLで利用できます。
+
+`https://downtheline0141.github.io/xiaozhi-c6-companion/installer/`
+
+- PC版ChromeまたはEdgeと、データ通信対応USBケーブルが必要です。
+- 初回公開前はファームウェア配布ブランチが存在しないため、インストーラーはまだ使用できません。
+- ライセンス確認と実機検証が完了した後、Actionsの「Publish kit firmware」から配布版をビルド・公開します。
+- 詳細は [ブラウザ書き込みページの公開・運用手順](docs/installer/README.md) と [販売前チェックリスト](docs/installer/SELLER_QA_CHECKLIST.md) を参照してください。
+
 ## トラブルシューティング
 
 - **書き込み時にポートが見つからない：** USBケーブルがデータ通信に対応しているか、ドライバー、ポート番号、接続状態を確認してください。
