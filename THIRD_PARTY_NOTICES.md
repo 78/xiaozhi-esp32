@@ -1,10 +1,10 @@
 # Third-Party Notices — XIAO ESP32-C6 firmware
 
-監査スナップショット：2026-12-09 / `main` / `aef367f23bea76b31ba5e95ce29efd8ed9a81a8c` / ESP-IDF 6.0.1 / `espressif/esp-sr` 2.4.7。
+監査スナップショット：2026-12-10 / `main` / `4477b3bc53a004988f9b0deb85e317c12f8f45c4` / ESP-IDF 6.0.1 / `espressif/esp-sr` 2.4.7。
 
 2026-12-09にESP-IDF 6.0.1で`seeed/xiao-esp32-c6 --name xiao-esp32-c6 --language ja-JP`をビルドしました。`sdkconfig`は`CONFIG_LANGUAGE_JA_JP=y`、`CONFIG_SR_WN_WN9S_HILEXIN=y`、4MB Flash設定です。`build/xiaozhi.bin`は2,210,864 bytes、`build/generated_assets.bin`は395,915 bytes、`build/merged-binary.bin`は3,541,643 bytesです（詳細は監査書）。C6のリンクマップにMaison Neue/Puhuiまたは`esp_emote_expression`はありません。
 
-> **配布前レビューが必要です。** この一覧は確認できたC6リンク・埋め込み物の通知案です。音声OGG、`Hi, Leixi`モデル個別の配布許諾、Noto系フォントの元ライセンス本文・著作権表示の製品配布物への同梱確認が未完了です。未確認物の権利者確認と、各ライセンス本文の製品配布物への同梱が済むまで、これを完全な配布用通知とみなさないでください。
+> **配布前レビューが必要です。** この一覧は確認できたC6リンク・埋め込み物の通知案です。音声OGG、`Hi, Lexin`モデル個別の配布許諾、Noto系フォントの元ライセンス本文・著作権表示の製品配布物への同梱確認が未完了です。未確認物の権利者確認と、各ライセンス本文の製品配布物への同梱が済むまで、これを完全な配布用通知とみなさないでください。
 
 ## 適用範囲
 
@@ -26,7 +26,7 @@ Espressif SystemsのESP-IDFコードはApache License 2.0。著作権表示、�
 
 ### ESP-SR 2.4.7 / WakeNet9s
 
-Copyright (c) 2018 ESPRESSIF SYSTEMS (SHANGHAI) PTE LTD. ESPRESSIF MIT License。許諾文はEspressif Systems製品上での使用を前提とします。C6上で使用・再配布する場合も著作権表示と許諾表示を保持してください。**これはソフトウェアの表示であり、ウェイクワードモデル `wn9s_hilexin` の個別配布・商品化条件や「Hi, Leixi」名称の商標許諾を代替しません。販売条件を書面で確認してください。**
+Copyright (c) 2018 ESPRESSIF SYSTEMS (SHANGHAI) PTE LTD. ESPRESSIF MIT License。許諾文はEspressif Systems製品上での使用を前提とします。C6上で使用・再配布する場合も著作権表示と許諾表示を保持してください。**これはソフトウェアの表示であり、ウェイクワードモデル `wn9s_hilexin` の個別配布・商品化条件や「Hi, Lexin」名称の商標許諾を代替しません。販売条件を書面で確認してください。**
 
 出典：`managed_components/espressif__esp-sr/LICENSE` / https://github.com/espressif/esp-sr/blob/v2.4.7/LICENSE ; Wake Word案内 https://github.com/espressif/esp-sr/blob/v2.4.7/docs/en/wake_word_engine/ESP_Wake_Words_Customization.rst
 
@@ -76,7 +76,7 @@ Copyright (c) 2018 ESPRESSIF SYSTEMS (SHANGHAI) PTE LTD. ESPRESSIF MIT License�
 ### 音声素材とモデルデータ
 
 - `main/assets/locales/en-US/`のOGGは今回の日本語ビルドでは選択されません。`main/assets/locales/ja-JP/`の`0.ogg`–`9.ogg`および通知音と、`main/assets/common/`の共通効果音はassets生成対象です。音声素材ごとの著作権者・許諾は**未確認**で、配布前に証憑が必要です。
-- `wn9s_hilexin`は今回のC6ビルドログで選択・生成対象になったことを確認。モデルデータのファームウェア埋め込み・再配布・商品販売について、ESP-SRソフトウェアライセンスとは別にEspressifへ書面確認が必要です。実機での今回の再起動・モデルロードは行っていません。
+- `wn9s_hilexin`は今回のC6ビルドログで選択・生成対象になったことを確認。モデルデータのファームウェア埋め込み・再配布・商品販売について、ESP-SRソフトウェアライセンスとは別にEspressifへ書面確認が必要です。実機テストは2026-12-10に完了し、ユーザー報告では現行ファームウェアに問題なし。ただし、この動作確認はモデルデータの再配布権・商用利用許諾を意味しません。
 
 ## GNUランタイム
 
