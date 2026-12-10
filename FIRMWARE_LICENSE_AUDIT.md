@@ -1,11 +1,11 @@
 # XIAO ESP32-C6 firmware license audit
 
-確認日：2026-12-09（Asia/Tokyo）
+確認日：2026-12-10（Asia/Tokyo）
 
 ## 1. 監査対象
 
-- Repository: `78/xiaozhi-esp32`; working copy `main`, HEAD `aef367f23bea76b31ba5e95ce29efd8ed9a81a8c`.
-- 作業開始前からの差分: `main/CMakeLists.txt`, `main/Kconfig.projbuild`, `scripts/build.py`, `main/boards/seeed/xiao-esp32-c6/`と監査資料。今回のフォント作業で`main/CMakeLists.txt`と`main/idf_component.yml`を変更し、第三者通知・監査資料・CSVを更新した。commit/push/実機書き込みは未実施。
+- Repository: `78/xiaozhi-esp32`; working copy `main`, HEAD `4477b3bc53a004988f9b0deb85e317c12f8f45c4`（監査時点のmain）。
+- 作業開始前からの差分: `main/CMakeLists.txt`, `main/Kconfig.projbuild`, `scripts/build.py`, `main/boards/seeed/xiao-esp32-c6/`と監査資料。今回のフォント作業で`main/CMakeLists.txt`と`main/idf_component.yml`を変更し、第三者通知・監査資料・CSVを更新した。2026-12-10にcommit `4477b3b` をForkのmainへpush済み。ユーザー報告により実機書き込み・基本動作テストも完了。
 - Board: Seeed Studio XIAO ESP32-C6, target `esp32c6`, ESP-IDF 6.0.1, ESP-SR 2.4.7, Python 3.13.13。
 - `sdkconfig`: `CONFIG_USE_ESP_WAKE_WORD=y`, `CONFIG_SR_WN_WN9S_HILEXIN=y`, `CONFIG_SR_WN_WN9S_HIESP` not set; `CONFIG_LIBC_PICOLIBC=y`.
 - `dependencies.lock` pins resolved component versions. It is not itself an inventory of firmware contents.
@@ -26,7 +26,7 @@ The current build uses Japanese locale (`CONFIG_LANGUAGE_JA_JP=y`) while retaini
 
 The C6 board selects `font_noto_sans_basic_14_1` / `font_material_symbols_14_1` in `main/CMakeLists.txt`; the 128×64 display uses a 16-pixel line box (four rows) per the Noto font component documentation. `78/xiaozhi-fonts` says the basic charset is built from the locale's `language.json` strings. The generated 14px font source confirms an explicit subset containing selected hiragana, katakana, and kanji—not all kana or all Japanese kanji. The expected static UI glyph coverage therefore depends on the strings actually used by this locale. For variable Japanese conversation text, `main/assets.cc` advertises `glyph_push: true` with charset `basic`; `main/protocols/protocol.cc::AddClientCapabilities` sends the font descriptor, and `main/protocols/text_glyph_payload.cc` parses pushed glyphs. Actual Japanese server responses with pushed kanji have not been verified. If the service does not send compatible glyph payloads, characters outside the installed subset are not guaranteed to render.
 
-The C6 build continues to use 128×64 `OledDisplay`; the change does not alter its driver, UI layout, emotion icon/animation routines, or state transitions. `main/CMakeLists.txt` selects `font_noto_sans_basic_14_1` and `font_material_symbols_14_1`; the OLED also references `font_material_symbols_30_1` and `font_noto_emoji_30_1`. The generated Japanese charset is a curated subset, not complete hiragana/katakana or all JIS/Unicode kanji. Static UI strings are expected to be part of the generated locale charset; arbitrary Japanese conversation text is not guaranteed unless its glyph is in the subset or supplied through the existing glyph-push mechanism. No device was connected, so visual/layout/character-animation rendering remains unverified.
+The C6 build continues to use 128×64 `OledDisplay`; the change does not alter its driver, UI layout, emotion icon/animation routines, or state transitions. `main/CMakeLists.txt` selects `font_noto_sans_basic_14_1` and `font_material_symbols_14_1`; the OLED also references `font_material_symbols_30_1` and `font_noto_emoji_30_1`. The generated Japanese charset is a curated subset, not complete hiragana/katakana or all JIS/Unicode kanji. Static UI strings are expected to be part of the generated locale charset; arbitrary Japanese conversation text is not guaranteed unless its glyph is in the subset or supplied through the existing glyph-push mechanism. 2026-12-10：ユーザー報告ではフォント変更版を含む現行ファームウェアの実機テストは完了し、問題なし。任意の日本語文字の網羅性やglyph-pushの全ケース、長時間安定性等は別途評価項目として残る。
 
 ## 3. 含有物の識別方法と限界
 
@@ -78,7 +78,7 @@ No GPL/AGPL application component was identified among the selected `dependencie
 
 `managed_components/espressif__esp-sr/Kconfig.projbuild` exposes `CONFIG_SR_WN_WN9S_HILEXIN` (“Hi,乐鑫”). Its model directory `_MODEL_INFO_` says `wakenet9s_tts2h8_嗨乐鑫_3_0.630_0.635`; C6 Kconfig build selects `wn9s_hilexin`, not the `hiesp` variant. The build log confirms only `wn9s_hilexin` was added to the generated model package. User's report indicates pronunciation caused the initial no-response; startup hint shown was `嗨乐鑫` (roughly “hai le xin”).
 
-The Japanese wake phrase requirement is not met by `wn9s_hilexin`: its model label/learned phrase is Chinese `嗨乐鑫`. The installed ESP-SR 2.4.7 source contains `wn9l_ja_konnichihaesp_tts3`, but official target documentation says WakeNet9/9l targets ESP32 / ESP32-S3 / ESP32-P4, while WakeNet9s is the C6-compatible family; the Japanese `wn9l` model is therefore not a valid C6 substitution. Newer ESP-SR v2.6.x introduces WakeNet10s on C6, but its published Japanese `wn10_ja_konnichihaesp` Kconfig entry is gated to ESP32-S3/P4/S31; no public C6 Japanese `wn10s` model was confirmed. For “こんにちはESP” on C6, ask Espressif for a tested C6-compatible custom model and its version/config and commercial binary redistribution terms. Until then, do not relabel `wn9s_hilexin` as a Japanese wake word.
+The model phrase associated with `wn9s_hilexin` is Espressif's `Hi,乐鑫` / `嗨乐鑫`. The device UI maps this model-provided label to the Japanese display string `ハイ・レイシン`; this is a display-only localization, not a Japanese-trained wake phrase. The installed ESP-SR 2.4.7 source contains `wn9l_ja_konnichihaesp_tts3`, but official target documentation says WakeNet9/9l targets ESP32 / ESP32-S3 / ESP32-P4, while WakeNet9s is the C6-compatible family; the Japanese `wn9l` model is therefore not a valid C6 substitution. Newer ESP-SR v2.6.x introduces WakeNet10s on C6, but its published Japanese `wn10_ja_konnichihaesp` Kconfig entry is gated to ESP32-S3/P4/S31; no public C6 Japanese `wn10s` model was confirmed. For “こんにちはESP” on C6, ask Espressif for a tested C6-compatible custom model and its version/config and commercial binary redistribution terms. Until then, do not relabel `wn9s_hilexin` as a Japanese wake word.
 
 ESP-SR customization document says commercial-use wake words include “HI Leixi” and asks customers to contact Sales to agree terms for customization/pricing. Its README also says third-party names/logos belong to their owners and user is responsible for lawful rights/authorization. Thus (1) binary model embedding and redistribution, (2) Japanese product sale, and (3) naming in packaging/marketing remain **not approved by this audit** without written rights-holder terms. Software license alone is insufficient.
 
@@ -87,7 +87,7 @@ ESP-SR customization document says commercial-use wake words include “HI Leixi
 1. Rights holder and commercial redistribution grant for each `.ogg` sound.
 2. Verify release package contains full upstream OFL text and copyright statements for the included Noto Sans JP and Noto Emoji glyph subsets; component manifest's Apache-2.0 applies to package code, not all upstream fonts.
 3. Exact source font metadata/version attribution for Material Symbols and complete Apache license/NOTICE inclusion should be checked against the pinned source bundle.
-4. Written Espressif terms specifically covering `wn9s_hilexin` model embedding in distributable binary and Japanese commercial kit sale, and right to call the product/wake feature “Hi, Leixi”.
+4. Written Espressif terms specifically covering `wn9s_hilexin` model embedding in distributable binary and Japanese commercial kit sale, and right to call the product/wake feature “Hi, Lexin”.
 5. Bundle and include exact fixed-version LICENSE/NOTICE files for all linked components plus Espressif toolchain runtime notices. CSV lists reviewed components, not an exhaustive machine-generated legal SBOM.
 6. Current service/cloud/API terms are outside this firmware-license scope and must be separately audited before promising an end-user service.
 
