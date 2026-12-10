@@ -376,6 +376,75 @@ def _wake_word_sdkconfig_options(
     options.extend((f"{implementation}=y", f"{model_symbol}=y"))
     return normalized, options, [implementation, model_symbol]
 
+
+def _kconfig_string_option(symbol: str, value: str) -> str:
+    """Render a Kconfig string assignment with escaped quotes and backslashes.
+
+    kconfgen truncates unescaped quotes, drops lone backslashes and ignores
+    assignments containing line breaks, so a display phrase such as
+    `Say "Hi"` must be escaped and must stay on one line.
+    """
+    if "\n" in value or "\r" in value:
+        raise ValueError(f"{symbol} must be a single line, got a line break")
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'{symbol}="{escaped}"'
+
+
+def _wake_word_model_id_option(model: str) -> str:
+    """Record which model the automatic phrase belongs to.
+
+    The firmware compares this id against the model actually loaded from the
+    assets package; a replacement package can ship a different model, and the
+    hint must not show a phrase that no longer matches it.
+    """
+    return _kconfig_string_option("CONFIG_WAKE_WORD_MODEL_ID", model)
+
+
+def _wake_word_display_option(
+    model: str,
+    display_name: Optional[str] = None,
+    kconfig_path: Path = _ESP_SR_KCONFIG,
+) -> Optional[str]:
+    """Resolve the startup-hint display name for the selected wake-word model.
+
+    An explicit display name wins; otherwise the model's phrase from the
+    ESP-SR Kconfig is used. When the component is not resolved yet or the model
+    is unknown, no option is emitted and the firmware keeps parsing the words
+    from the model metadata at runtime.
+    """
+    if display_name:
+        return _kconfig_string_option("CONFIG_WAKE_WORD_DISPLAY_NAME", display_name)
+    if not kconfig_path.exists():
+        return None
+    for item in _collect_wake_words(kconfig_path):
+        if item["model"] == model and item["phrase"]:
+            return _kconfig_string_option(
+                "CONFIG_WAKE_WORD_DISPLAY_NAME", str(item["phrase"])
+            )
+    return None
+
+
+def _late_wake_word_display_options(
+    model: str,
+    display_name: Optional[str],
+    display_name_option: Optional[str],
+    kconfig_path: Path = _ESP_SR_KCONFIG,
+) -> list[str]:
+    """Resolve the default phrase after ESP-SR is available.
+
+    On a clean checkout the managed components are not resolved yet when the
+    build options are computed, so the model phrase cannot be looked up. The
+    first configure resolves the components; this returns the missing options
+    so the build can re-run configure with them. An explicit display name or
+    an already-resolved option needs nothing.
+    """
+    if display_name or display_name_option is not None:
+        return []
+    late_option = _wake_word_display_option(model, kconfig_path=kconfig_path)
+    if late_option is None:
+        return []
+    return [late_option, _wake_word_model_id_option(model)]
+
 ################################################################################
 # board / variant related functions
 ################################################################################
@@ -1551,6 +1620,7 @@ def build_board(
     create_zip: bool = False,
     language: Optional[str] = None,
     wake_word: Optional[str] = None,
+    wake_word_display_name: Optional[str] = None,
     build_options: Optional[dict[str, object]] = None,
     idf_version: tuple[int, int, int] = (6, 0, 0),
 ) -> None:
@@ -1664,6 +1734,13 @@ def build_board(
             )
         user_options.extend(wake_word_options)
         validation_symbols.append((wake_word_symbols, "--wake-word"))
+        display_name_option = _wake_word_display_option(
+            selected_wake_word,
+            wake_word_display_name,
+        )
+        if display_name_option is not None:
+            user_options.append(display_name_option)
+            user_options.append(_wake_word_model_id_option(selected_wake_word))
 
         # A build entry may carry semantic defaults to preserve an existing
         # board-specific behavior after it moves out of hardcoded C++.
@@ -1712,6 +1789,23 @@ def build_board(
             name,
             preview,
         )
+        late_display_options = _late_wake_word_display_options(
+            selected_wake_word,
+            wake_word_display_name,
+            display_name_option,
+        )
+        if late_display_options:
+            sdkconfig_append = _merge_sdkconfig_options(
+                sdkconfig_append,
+                late_display_options,
+            )
+            _configure_build(
+                target,
+                sdkconfig_append,
+                name,
+                preview,
+            )
+            display_name_option = late_display_options[0]
         for symbols, option_name in validation_symbols:
             _validate_configured_symbols(symbols, option_name)
         _validate_configured_options(build_option_sdkconfig, "--build-options-json")
@@ -1816,6 +1910,15 @@ def main(argv: Optional[list[str]] = None) -> None:
             "Wake-word model (for example wn9_jarvis_tts), "
             "'nihaoxiaozhi', 'hiesp', or 'disabled'. Defaults to nihaoxiaozhi "
             "for zh-CN/zh-TW and hiesp otherwise; disabled on unsupported boards"
+        ),
+    )
+    parser.add_argument(
+        "--wake-word-display-name",
+        metavar="PHRASE",
+        help=(
+            "Human-readable wake phrase for the startup hint. Defaults to the "
+            "selected model's phrase; without it the firmware shows the words "
+            "parsed from the model metadata"
         ),
     )
     parser.add_argument(
@@ -1999,6 +2102,7 @@ def main(argv: Optional[list[str]] = None) -> None:
             create_zip=args.zip,
             language=args.language,
             wake_word=args.wake_word,
+            wake_word_display_name=args.wake_word_display_name,
             build_options=parsed_build_options,
             idf_version=idf_version,
         )

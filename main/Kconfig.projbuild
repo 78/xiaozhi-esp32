@@ -1027,6 +1027,25 @@ config CUSTOM_WAKE_WORD
     help
         Custom Wake Word, use pinyin for Chinese, separated by spaces
 
+config WAKE_WORD_DISPLAY_NAME
+    string "Wake word display name for the startup hint"
+    default ""
+    help
+        Human-readable wake phrase shown in the startup hint. When empty, the
+        hint falls back to the words parsed from the model metadata, which for
+        recent WakeNet models is an internal identifier. scripts/build.py sets
+        this from the selected model or from --wake-word-display-name.
+
+config WAKE_WORD_MODEL_ID
+    string "Wake word model id for the startup hint"
+    default ""
+    help
+        Id of the wake-word model the display name belongs to. The startup
+        hint shows the configured phrase only while this model is the one
+        loaded from the assets package — a replacement package can ship a
+        different model. scripts/build.py sets this together with
+        WAKE_WORD_DISPLAY_NAME.
+
 config CUSTOM_WAKE_WORD_DISPLAY
     string "Custom Wake Word Display"
     default "小土豆"
