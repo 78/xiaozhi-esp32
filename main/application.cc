@@ -1134,7 +1134,7 @@ void Application::ShowStartupWakeWordHint() {
         // Keep the ESP-SR model and detected wake-word payload unchanged.
         // Only localize the human-readable startup hint shown on the display.
         std::string display_word = *it;
-        if (display_word == "嗨乐鑫" || display_word == "乐鑫") {
+        if (display_word == "嗨乐鑫" || display_word == "乐鑫" || display_word == "Hi,乐鑫") {
             display_word = "ハイ・レイシン";
         }
         words += display_word;
