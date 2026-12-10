@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="XIAO ESP32-C6版 Xiaozhi AIコンパニオンキットのファームウェア書き込みページ">
+  <title>Xiaozhi AIコンパニオンキット - ファームウェア書き込み</title>
+  <script type="module" src="https://unpkg.com/esp-web-tools@10.4.0/dist/web/install-button.js?module"></script>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+    body { max-width: 760px; margin: 0 auto; padding: 32px 20px 64px; line-height: 1.7; }
+    h1 { line-height: 1.3; }
+    .panel { border: 1px solid #8886; border-radius: 12px; padding: 20px; margin: 24px 0; }
+    .warning { border-left: 4px solid #c58b28; padding: 10px 14px; background: #c58b2815; }
+    esp-web-install-button { display: block; margin: 20px 0; --esp-tools-button-color: #1769aa; --esp-tools-button-text-color: #fff; --esp-tools-button-border-radius: 8px; }
+    .muted { opacity: .75; font-size: .92rem; }
+    ol, ul { padding-left: 1.4rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Xiaozhi AIコンパニオンキット</h1>
+    <p>XIAO ESP32-C6用ファームウェアを書き込みます。開発環境のインストールは不要です。</p>
+
+    <section class="panel">
+      <h2>書き込み前の準備</h2>
+      <ul>
+        <li>PC版のGoogle ChromeまたはMicrosoft Edgeを使用してください。</li>
+        <li>XIAO ESP32-C6とPCを、データ通信対応USBケーブルで接続してください。</li>
+        <li>可能であれば、キットを組み立てる前にマイコン単体で書き込んでください。</li>
+      </ul>
+      <p class="warning"><strong>注意：</strong>書き込み時にフラッシュの内容が消去されます。保存済みのWi-Fi設定などが初期化される場合があります。書き込み中はUSBケーブルを抜かないでください。</p>
+    </section>
+
+    <section class="panel">
+      <h2>ファームウェアを書き込む</h2>
+      <p>USB接続後、下のボタンを押してシリアルポートを選択してください。表示された確認画面で対象デバイスを確認してからインストールを開始します。</p>
+      <esp-web-install-button manifest="https://raw.githubusercontent.com/downtheline0141/xiaozhi-c6-companion/firmware/manifest.json">
+        <span slot="unsupported">このブラウザまたは環境はWeb Serialに対応していません。PC版ChromeまたはEdgeでHTTPSのページを開いてください。</span>
+        <span slot="not-allowed">安全なHTTPS接続が必要です。このページをHTTPSで開いてください。</span>
+      </esp-web-install-button>
+      <p class="muted">対象：Seeed Studio XIAO ESP32-C6 / ESP32-C6 / 4 MB Flash</p>
+      <p class="muted">ファームウェア配布元：<a href="https://github.com/downtheline0141/xiaozhi-c6-companion">プロジェクトGitHub</a></p>
+    </section>
+
+    <section class="panel">
+      <h2>書き込み後</h2>
+      <ol>
+        <li>書き込み完了の表示を確認してからUSBケーブルを抜き差しするか、ボードを再起動します。</li>
+        <li>OLEDと音声出力の起動を確認します。</li>
+        <li>本体の案内に従ってWi-FiとXiaozhiサービスの初期設定を行います。</li>
+      </ol>
+      <p class="muted">Wi-Fi設定やサーバーアカウントの登録方法は、販売用説明書で確定した手順を案内します。</p>
+    </section>
+
+    <p class="muted">非公式の個人開発プロジェクトです。XiaozhiおよびSeeed Studioの公式製品・認定品・提携品ではありません。</p>
+  </main>
+</body>
+</html>
