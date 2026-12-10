@@ -94,8 +94,8 @@ idf.py -p PORT flash monitor
 `https://downtheline0141.github.io/xiaozhi-c6-companion/installer/`
 
 - PC版ChromeまたはEdgeと、データ通信対応USBケーブルが必要です。
-- 初回公開前はファームウェア配布ブランチが存在しないため、インストーラーはまだ使用できません。
-- ライセンス確認と実機検証が完了した後、Actionsの「Publish kit firmware」から配布版をビルド・公開します。
+- 完成済みのmerged binaryをあらかじめ配置し、購入者はブラウザから直接書き込みます。購入者側でのダウンロードやビルドは不要です。
+- 配布バイナリは `docs/installer/firmware/merged-binary.bin`、固定manifestは `docs/installer/manifest.json` に置きます。現在は正式バイナリ未配置のため、まだ書き込みには使用できません。
 - 詳細は [ブラウザ書き込みページの公開・運用手順](docs/installer/README.md) と [販売前チェックリスト](docs/installer/SELLER_QA_CHECKLIST.md) を参照してください。
 
 ## トラブルシューティング
