@@ -35,7 +35,8 @@
     <section class="panel">
       <h2>ファームウェアを書き込む</h2>
       <p>USB接続後、下のボタンを押してシリアルポートを選択し、表示された確認画面でインストールを開始してください。</p>
-      <esp-web-install-button manifest="./manifest.json">
+      <p id="firmware-status" role="status">配布用ファームウェアを確認しています。</p>
+      <esp-web-install-button id="firmware-installer" manifest="./manifest.json" hidden>
         <span slot="unsupported">このブラウザまたは環境はWeb Serialに対応していません。PC版ChromeまたはEdgeでHTTPSのページを開いてください。</span>
         <span slot="not-allowed">安全なHTTPS接続が必要です。このページをHTTPSで開いてください。</span>
       </esp-web-install-button>
@@ -55,5 +56,19 @@
 
     <p class="muted">非公式の個人開発プロジェクトです。XiaozhiおよびSeeed Studioの公式製品・認定品・提携品ではありません。</p>
   </main>
+  <script>
+    const installer = document.getElementById("firmware-installer");
+    const status = document.getElementById("firmware-status");
+    fetch("./firmware/merged-binary.bin", { method: "HEAD", cache: "no-store" })
+      .then((response) => {
+        if (!response.ok) throw new Error("Firmware binary is not published");
+        installer.hidden = false;
+        status.textContent = "配布用ファームウェアを確認しました。Installボタンから書き込めます。";
+      })
+      .catch(() => {
+        installer.hidden = true;
+        status.textContent = "配布用ファームウェアはまだ準備されていません。公開後、このページから直接書き込めます。";
+      });
+  </script>
 </body>
 </html>
