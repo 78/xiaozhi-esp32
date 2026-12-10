@@ -1,119 +1,120 @@
-# Xiaozhi AI Companion Kit (XIAO ESP32-C6)
+# Xiaozhi AIコンパニオンキット（XIAO ESP32-C6）
 
-A DIY voice-AI companion kit based on Xiaozhi and the Seeed Studio XIAO ESP32-C6. It captures speech through a microphone, connects to a voice-AI service over Wi-Fi, and plays responses through a speaker. A 128×64 OLED displays the character.
+Seeed Studio XIAO ESP32-C6を使った、XiaozhiベースのDIY音声AIコンパニオンキットです。マイクで音声を入力し、Wi-Fi経由で音声AIサービスと接続して、スピーカーから応答します。128×64 OLEDにはキャラクターを表示します。
 
-This repository documents the XIAO ESP32-C6 hardware configuration, wiring, firmware build, and flashing procedure.
+本リポジトリでは、XIAO ESP32-C6向けのハードウェア構成、配線、ファームウェアのビルド・書き込み方法をまとめています。
 
-> This is an unofficial community project. It is not an official, certified, or affiliated product of Xiaozhi or Seeed Studio.
+> 本プロジェクトは非公式の個人開発プロジェクトです。XiaozhiおよびSeeed Studioの公式製品・認定品・提携品ではありません。
 
-## Features
+## 主な機能
 
-- Voice input through an I2S microphone and audio response through a speaker
-- Connection to a voice-AI service over Wi-Fi
-- Character display and animated eyes on a 128×64 OLED
-- Japanese UI
-- Dedicated board configuration for XIAO ESP32-C6
-- Wake-word model: `wn9s_hilexin`
+- I2Sマイクによる音声入力とスピーカーからの音声応答
+- Wi-Fi経由での音声AIサービスとの接続
+- 128×64 OLEDへのキャラクター表示と目のアニメーション
+- 日本語UI
+- XIAO ESP32-C6向けの専用ボード設定
+- Wake Wordモデル `wn9s_hilexin` を使用
 
-The startup hint is displayed in Japanese as “ハイ・レイシン”. This is display localization only; the recognition model is unchanged. Use the wake phrase specified by the model.
+Wake Wordの画面表示は「ハイ・レイシン」としています。これは表示上の日本語表記であり、認識モデル自体は変更していません。実際の呼びかけ語はモデルの仕様に従います。
 
-## Required parts
+## 必要な部品
 
 - Seeed Studio XIAO ESP32-C6
-- MS3625 I2S MEMS microphone module
-- MAX98357A I2S amplifier module
-- Small passive speaker
-- 128×64 SSD1306 I2C OLED display
-- Mini breadboard
-- Jumper wires
-- USB data cable for programming and power
+- MS3625 I2S MEMSマイクモジュール
+- MAX98357A I2Sアンプモジュール
+- 小型パッシブスピーカー
+- 128×64 SSD1306 I2C OLEDディスプレイ
+- ミニブレッドボード
+- ジャンパーワイヤー
+- USBデータ通信対応ケーブル（書き込み・電源用）
 
-The USB cable and power supply should be provided separately. Module appearance and pin layouts may vary by vendor.
+※USBケーブル・電源は別途用意してください。モジュールの外観や端子配置は購入先・製品によって異なる場合があります。
 
-## Wiring
+## 配線
 
-| XIAO pin | ESP32-C6 GPIO | Connection |
+| XIAO端子 | ESP32-C6 GPIO | 接続先 |
 | --- | ---: | --- |
-| D0 | GPIO0 | MS3625 BCLK, MAX98357A BCLK |
-| D1 | GPIO1 | MS3625 WS, MAX98357A LRC |
+| D0 | GPIO0 | MS3625 BCLK、MAX98357A BCLK |
+| D1 | GPIO1 | MS3625 WS、MAX98357A LRC |
 | D2 | GPIO2 | MS3625 SD |
 | D3 | GPIO21 | MAX98357A DIN |
 | D4 | GPIO22 | OLED SDA |
 | D5 | GPIO23 | OLED SCL |
-| D7 | GPIO17 | Action button |
+| D7 | GPIO17 | アクションボタン |
 
-- The microphone and amplifier share BCLK and WS.
-- I2S audio input/output is configured for 24 kHz.
-- The OLED driver uses I2C address `0x3C`. Change the configuration if your module uses another address.
-- Connect the speaker between the MAX98357A `SPK+` and `SPK-` outputs. Do not connect `SPK-` to GND.
-- Check module power, ground, and signal wiring before applying power.
+- マイクとアンプはBCLKおよびWSを共有します。
+- 音声入出力はI2S、サンプリング周波数24 kHzです。
+- OLEDはI2Cアドレス `0x3C` を使用します。異なるアドレスのモジュールでは設定変更が必要です。
+- スピーカーはMAX98357Aの `SPK+` と `SPK-` の間に接続してください。`SPK-` をGNDに接続しないでください。
+- 通電前に各モジュールの電源・GND・信号線を確認してください。
 
-## Development environment
+## 開発環境
 
-- ESP-IDF v6.0.1 or later
-- Python version required by ESP-IDF
+- ESP-IDF v6.0.1以降
+- ESP-IDFが要求するバージョンのPython
 - Git
-- XIAO ESP32-C6 with USB connectivity
+- USB接続可能なXIAO ESP32-C6
 
-This project uses ESP-IDF, not Arduino or PlatformIO. Dependencies are managed by the ESP-IDF Component Manager.
+Arduino framework / PlatformIOではなくESP-IDFを使用します。依存コンポーネントはESP-IDF Component Managerで管理されます。
 
-## Build
+## ビルド
 
-1. Install ESP-IDF v6.0.1 or later and activate its environment.
-2. Clone the repository:
+1. ESP-IDF v6.0.1以降をインストールし、ターミナルでESP-IDF環境を有効にします。
+2. リポジトリを取得します。
 
 ```sh
 git clone --recurse-submodules https://github.com/downtheline0141/xiaozhi-c6-companion.git
 cd xiaozhi-c6-companion
 ```
 
-3. Build from the repository root:
+3. リポジトリのルートでビルドします。
 
 ```sh
 python scripts/build.py seeed/xiao-esp32-c6 --name xiao-esp32-c6
 ```
 
-The board configuration selects ESP32-C6, 4 MB flash, the Japanese locale (ja-JP), and the `wn9s_hilexin` wake-word model.
+ボード設定により、ESP32-C6、4 MB Flash、日本語ロケール（ja-JP）、Wake Wordモデル `wn9s_hilexin` が選択されます。
 
-## Flash
+## 書き込み
 
-Connect the XIAO ESP32-C6 to your PC over USB and identify its serial port.
+XIAO ESP32-C6をUSBでPCに接続し、シリアルポートを確認します。
 
 ```sh
 idf.py -p PORT flash monitor
 ```
 
-Replace `PORT` with the actual port name (for example, `COM12` on Windows). Do not flash firmware built for a different board or partition layout.
+`PORT` は実際のポート名（例：Windowsでは `COM12`）に置き換えてください。別ボード・別パーティション構成向けのファームウェアを書き込まないでください。
 
-The 4 MB partition layout does not include a second application slot for OTA updates. Firmware updates are performed over USB serial.
+この4 MBパーティション構成にはOTA用の2つ目のアプリ領域がありません。ファームウェアの更新はUSBシリアル経由で行います。
 
-## Troubleshooting
+## トラブルシューティング
 
-- **Serial port not found:** Check that the USB cable supports data, and verify the driver, port number, and connection.
-- **OLED remains blank:** Check VCC/GND, SDA (GPIO22), SCL (GPIO23), and I2C address `0x3C`.
-- **No voice detection:** Check the MS3625 SD, BCLK, and WS connections and microphone power.
-- **No audio output:** Check MAX98357A DIN, BCLK, LRC, power, and speaker wiring. The speaker must be connected across SPK+ and SPK-.
-- **Cannot connect to Wi-Fi or the service:** Follow the first-boot prompts to configure Wi-Fi, then verify network connectivity and service-side settings.
+- **書き込み時にポートが見つからない：** USBケーブルがデータ通信に対応しているか、ドライバー、ポート番号、接続状態を確認してください。
+- **OLEDに何も表示されない：** VCC/GND、SDA（GPIO22）、SCL（GPIO23）、I2Cアドレス `0x3C` を確認してください。
+- **音声を認識しない：** MS3625のSD、BCLK、WSの配線と電源を確認してください。
+- **音声が出ない：** MAX98357AのDIN、BCLK、LRC、電源、スピーカー接続を確認してください。スピーカーはSPK+/SPK-間に接続します。
+- **Wi-Fiやサービスに接続できない：** 初回起動時の案内に従ってWi-Fiを設定し、ネットワークとサービス側の設定を確認してください。
 
-## Development status
+## 開発状況
 
-- Build completed with ESP-IDF 6.0.1.
-- Firmware flashed to a physical XIAO ESP32-C6 and basic operation tested.
-- The earlier firmware including the font changes was tested on hardware without issues, according to the user's report.
-- The katakana wake-word display change is now in source, but a firmware rebuild and hardware verification including this change are still pending.
+- ESP-IDF 6.0.1でビルド成功。
+- XIAO ESP32-C6実機への書き込みと基本動作を確認済み。
+- フォント変更を含む従来ファームウェアの実機テストは完了し、ユーザー報告では問題なし。
+- Wake Word表示のカタカナ化はソースへ反映済み。ただし、この変更を含むファームウェアの再ビルド・実機確認は未実施。
 
-## License and third-party materials
+## ライセンス・第三者素材
 
-This fork is based on [78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32). The upstream repository's top-level license is MIT, but it does not automatically grant rights to every model, sound asset, font, library, trademark, or cloud service included or used by the firmware.
+このForkは [78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) をベースにしています。上流リポジトリのトップレベルライセンスはMITですが、ファームウェアに含まれるすべてのモデル、音声素材、フォント、ライブラリ、商標、クラウドサービスが一律に許諾されるわけではありません。
 
-- [FIRMWARE_LICENSE_AUDIT.md](FIRMWARE_LICENSE_AUDIT.md): audit scope, evidence, and unresolved items
-- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): third-party component and asset notices
-- [firmware_license_inventory.csv](firmware_license_inventory.csv): component/material inventory and review status
+- [FIRMWARE_LICENSE_AUDIT.md](FIRMWARE_LICENSE_AUDIT.md)：調査範囲、確認根拠、未解決事項
+- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)：第三者コンポーネント・素材の通知情報
+- [firmware_license_inventory.csv](firmware_license_inventory.csv)：コンポーネント・素材の一覧と確認状況
 
-The rights and redistribution terms for Japanese OGG sound assets, binary embedding and redistribution terms for the WakeNet model, and exact notices for some dependencies remain unverified or require further confirmation. **This project does not claim that all rights required for commercial redistribution of the complete firmware or sale of a kit have been cleared.** Review the unresolved items in the audit before distributing binaries or selling kits.
+日本語OGG音声素材の権利・再配布条件、WakeNetモデルのバイナリへの組み込み・再配布条件、一部依存コンポーネントの正確なライセンス通知は未確認または追加確認が必要です。**現時点で、ファームウェア全体の商用再配布・キット販売に必要な権利確認が完了したとはしていません。** 販売・バイナリ配布前に監査資料の未解決事項を確認してください。
 
-## Related links
+## 関連リンク
 
-- Upstream project: [78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32)
-- ESP-SR: [espressif/esp-sr](https://github.com/espressif/esp-sr)
-- Board-specific configuration: [main/boards/seeed/xiao-esp32-c6](main/boards/seeed/xiao-esp32-c6)
+- 上流プロジェクト：[78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32)
+- ESP-SR：[espressif/esp-sr](https://github.com/espressif/esp-sr)
+- ボード固有の設定：[main/boards/seeed/xiao-esp32-c6](main/boards/seeed/xiao-esp32-c6)
+- English README：[README_en.md](README_en.md)
