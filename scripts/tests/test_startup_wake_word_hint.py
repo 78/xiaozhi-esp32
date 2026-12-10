@@ -364,3 +364,14 @@ class StartupWakeWordHintTests(unittest.TestCase):
                 if name == "wechat_lcd":
                     method += definition(source, "void LcdDisplay::ShowEmotion()").replace("LcdDisplay::", "TestDisplay::")
                 self.compile_and_run(textwrap.dedent(platform) + method + textwrap.dedent(checks))
+
+
+    def test_japanese_wake_word_hint_localizes_display_only(self):
+        source = (ROOT / "main/application.cc").read_text(encoding="utf-8")
+        self.assertIn('display_word == "嗨乐鑫"', source)
+        self.assertIn('display_word == "乐鑫"', source)
+        self.assertIn('display_word = "ハイ・レイシン"', source)
+        # Detection and the wake-word payload continue to use the model-provided string.
+        detector = (ROOT / "main/audio/wake_words/esp_wake_word.cc").read_text(encoding="utf-8")
+        self.assertIn('last_detected_wake_word_ = wakenet_iface_->get_word_name(wakenet_data_, res);', detector)
+        self.assertIn('protocol_->SendWakeWordDetected(wake_word);', source)
