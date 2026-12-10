@@ -371,6 +371,8 @@ class StartupWakeWordHintTests(unittest.TestCase):
         self.assertIn('display_word == "嗨乐鑫"', source)
         self.assertIn('display_word == "乐鑫"', source)
         self.assertIn('display_word = "ハイ・レイシン"', source)
+        locale = json.loads((ROOT / "main/assets/locales/ja-JP/language.json").read_text(encoding="utf-8"))
+        self.assertEqual(locale["strings"]["WAKE_WORD_DISPLAY_NAME"], "ハイ・レイシン")
         # Detection and the wake-word payload continue to use the model-provided string.
         detector = (ROOT / "main/audio/wake_words/esp_wake_word.cc").read_text(encoding="utf-8")
         self.assertIn('last_detected_wake_word_ = wakenet_iface_->get_word_name(wakenet_data_, res);', detector)
