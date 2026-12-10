@@ -85,6 +85,7 @@ The 4 MB partition layout has a factory application and an assets partition. It 
 - ESP-IDF 6.0.1 build completed.
 - Firmware flashed to the physical XIAO ESP32-C6 and basic operation tested.
 - User-reported hardware test of the current font-updated firmware completed without issues.
+- The katakana wake-word display change is proposed in PR #1 and has not yet been rebuilt or tested on hardware.
 - Japanese locale and OLED display are enabled.
 - Further checks such as broad Japanese glyph coverage, long-duration stability, acoustic/echo performance, and power-margin testing are not claimed as complete.
 
