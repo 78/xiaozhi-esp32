@@ -123,7 +123,7 @@ dependencies:
     rules:
     - if: target in [esp32p4]
   espressif/esp_hosted:
-    version: ^2.12.11
+    version: ~2.12.11
     rules:
     - if: target in [esp32h2, esp32p4]
   espressif/esp_wifi_remote:
