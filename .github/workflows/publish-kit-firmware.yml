@@ -1,0 +1,144 @@
+name: Publish kit firmware
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Firmware version (for example 2.6.0)
+        required: true
+        default: "2.6.0"
+        type: string
+      confirm_release:
+        description: Set YES only after license review and hardware validation are complete
+        required: true
+        default: "NO"
+        type: choice
+        options:
+          - "NO"
+          - "YES"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: ${{ inputs.confirm_release == 'YES' }}
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:release-v6.1
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Validate version and run tests
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid version: $VERSION"
+            exit 1
+          fi
+          source "$IDF_PATH/export.sh"
+          python -m unittest discover -s scripts/tests -v
+
+      - name: Build XIAO ESP32-C6 firmware
+        shell: bash
+        run: |
+          source "$IDF_PATH/export.sh"
+          python scripts/build.py seeed/xiao-esp32-c6 --name xiao-esp32-c6
+          test -s build/merged-binary.bin
+          mkdir -p dist/xiao-esp32-c6
+          cp build/merged-binary.bin dist/xiao-esp32-c6/merged-binary.bin
+          cd dist
+          sha256sum xiao-esp32-c6/merged-binary.bin > SHA256SUMS
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: xiaozhi-c6-firmware-${{ inputs.version }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    if: ${{ inputs.confirm_release == 'YES' }}
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Download firmware artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: xiaozhi-c6-firmware-${{ inputs.version }}
+          path: dist/
+
+      - name: Generate ESP Web Tools manifest
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          manifest = {
+              "name": "Xiaozhi AI Companion Kit",
+              "version": version,
+              "new_install_prompt_erase": True,
+              "builds": [
+                  {
+                      "chipFamily": "ESP32-C6",
+                      "parts": [
+                          {
+                              "path": "xiao-esp32-c6/merged-binary.bin",
+                              "offset": 0
+                          }
+                      ]
+                  }
+              ]
+          }
+          Path("dist/manifest.json").write_text(
+              json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8"
+          )
+          json.loads(Path("dist/manifest.json").read_text(encoding="utf-8"))
+          PY
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          TAG="kit-v$VERSION"
+          gh release create "$TAG" \
+            dist/xiao-esp32-c6/merged-binary.bin \
+            dist/SHA256SUMS \
+            --title "Xiaozhi C6 Kit Firmware $VERSION" \
+            --notes "XIAO ESP32-C6 kit firmware. See the repository README and license audit before redistribution."
+
+      - name: Publish browser-downloadable files to firmware branch
+        env:
+          VERSION: ${{ inputs.version }}
+        shell: bash
+        run: |
+          mkdir -p xiao-esp32-c6
+          cp dist/xiao-esp32-c6/merged-binary.bin xiao-esp32-c6/merged-binary.bin
+          cp dist/SHA256SUMS SHA256SUMS
+          cp dist/manifest.json manifest.json
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan firmware
+          git rm -rf . || true
+          git add manifest.json SHA256SUMS xiao-esp32-c6/merged-binary.bin
+          git commit -m "Publish kit firmware $VERSION"
+          git push origin HEAD:firmware --force
