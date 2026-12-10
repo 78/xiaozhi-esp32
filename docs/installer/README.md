@@ -28,3 +28,5 @@ ESP Web Toolsはブラウザからマニフェストとファームウェアを�
 - ESP Web ToolsはWeb Serialを利用する。HTTPSと対応ブラウザが必要であり、iOSでは利用できない。
 - 4 MB構成にはOTA用アプリ領域がない。更新もUSB書き込みを基本とする。
 - ライセンス監査と実機検証が完了する前に、配布用ワークフローを実行して公開しない。
+
+販売開始前の確認項目は [SELLER_QA_CHECKLIST.md](SELLER_QA_CHECKLIST.md) を参照する。
