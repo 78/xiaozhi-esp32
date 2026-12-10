@@ -130,15 +130,19 @@ jobs:
           VERSION: ${{ inputs.version }}
         shell: bash
         run: |
-          mkdir -p xiao-esp32-c6
-          cp dist/xiao-esp32-c6/merged-binary.bin xiao-esp32-c6/merged-binary.bin
-          cp dist/SHA256SUMS SHA256SUMS
-          cp dist/manifest.json manifest.json
+          mkdir -p "$RUNNER_TEMP/firmware-publish/xiao-esp32-c6"
+          cp dist/xiao-esp32-c6/merged-binary.bin "$RUNNER_TEMP/firmware-publish/xiao-esp32-c6/merged-binary.bin"
+          cp dist/SHA256SUMS "$RUNNER_TEMP/firmware-publish/SHA256SUMS"
+          cp dist/manifest.json "$RUNNER_TEMP/firmware-publish/manifest.json"
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout --orphan firmware
-          git rm -rf . || true
+          git rm -rf .
+          mkdir -p xiao-esp32-c6
+          cp "$RUNNER_TEMP/firmware-publish/manifest.json" manifest.json
+          cp "$RUNNER_TEMP/firmware-publish/SHA256SUMS" SHA256SUMS
+          cp "$RUNNER_TEMP/firmware-publish/xiao-esp32-c6/merged-binary.bin" xiao-esp32-c6/merged-binary.bin
           git add manifest.json SHA256SUMS xiao-esp32-c6/merged-binary.bin
           git commit -m "Publish kit firmware $VERSION"
           git push origin HEAD:firmware --force
