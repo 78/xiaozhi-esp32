@@ -1,172 +1,112 @@
-# MCP ベースのチャットボット
+# Xiaozhi AIコンパニオンキット — XIAO ESP32-C6版
 
-（日本語 | [中文](README_zh.md) | [English](README.md)）
+[English](README.md)
 
-## はじめに
+[78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32)をベースに、**Seeed Studio XIAO ESP32-C6**向けに移植・調整した非公式DIY音声AIコンパニオンキットである。
 
-📖 シャオジーAIの公式ガイド：[English](https://docs.xiaozhi.me/en/) | [中文](https://docs.xiaozhi.me/zh/)
+このリポジトリは、実装・動作確認した特定のハードウェア構成を対象とする。上流プロジェクト全体の汎用READMEではない。
 
-👉 [人間：AIにカメラを装着 vs AI：その場で飼い主が3日間髪を洗っていないことを発見【bilibili】](https://www.bilibili.com/video/BV1bpjgzKEhd/)
+> 本プロジェクトは独立したコミュニティ製作物であり、Seeed StudioまたはXiaozhi公式の製品・認定品・提携品ではない。両者からの推奨・保証を受けたものでもない。
 
-👉 [手作りでAIガールフレンドを作る、初心者入門チュートリアル【bilibili】](https://www.bilibili.com/video/BV1XnmFYLEJN/)
+## 1. ハードウェア構成
 
-シャオジーAIチャットボットは音声インタラクションの入口として、Qwen / DeepSeekなどの大規模モデルのAI能力を活用し、MCPプロトコルを通じてマルチエンド制御を実現します。
+| 部品 | 仕様 |
+|---|---|
+| マイコンボード | Seeed Studio XIAO ESP32-C6 |
+| マイク | MS3625 I2S MEMSマイクモジュール |
+| オーディオアンプ | MAX98357A I2Sアンプ |
+| スピーカー | アンプ出力に接続する小型パッシブスピーカー |
+| ディスプレイ | 128×64 SSD1306 I2C OLED |
+| 組み立て部材 | ミニブレッドボード、ジャンパーワイヤー |
+| 電源・書き込み | XIAOボードのUSB接続（USBケーブルは別途用意） |
 
-<img src="docs/mcp-based-graph.jpg" alt="MCPであらゆるものを制御" width="320">
+### 配線
 
-## 最近の更新
+| XIAO端子 | ESP32-C6 GPIO | 信号・接続先 |
+|---|---:|---|
+| D0 | GPIO0 | I2S BCLK（マイク・アンプ共通） |
+| D1 | GPIO1 | I2S WS/LRCLK（マイク・アンプ共通） |
+| D2 | GPIO2 | マイク SD / データ出力 |
+| D3 | GPIO21 | MAX98357A DIN |
+| D4 | GPIO22 | OLED SDA |
+| D5 | GPIO23 | OLED SCL |
+| D7 | GPIO17 | アクションボタン入力 |
 
-- 本プロジェクトはESP-IDF v6.0.1以降を必須とし、推奨SDKは[ESP-IDF `release/v6.1`](https://github.com/espressif/esp-idf/tree/release/v6.1)ブランチです。ESP-IDF 5.xはサポートしません。現在のマトリクスは171バリアントで、ESP32-S31バリアントにはIDF 6.1以降が必要です。
-- MQTTとBluFiの暗号処理をPSA Cryptoへ移行し、IDF 6のコンポーネント分割およびサードパーティ依存関係にも対応しました。
-- オーディオパイプラインの並行処理、MQTT/UDPパケット検証、リリースマトリクス選択処理を強化しました。
-- ESP-SR 2.4.7を使用すると、ESP32-P4 Rev1とRev3の両方がIDF 6に対応します。
+マイクとアンプはBCLKおよびWSを共有する。ファームウェアでは24 kHzのI2S全二重音声として設定している。
 
-### 実装済み機能
+**スピーカーの注意：** スピーカーはMAX98357AのSPK+とSPK-の間に接続する。SPK-をGNDへ接続してはならない。
 
-- Wi-Fi、有線Ethernet、USB RNDIS、およびML307/EC801EまたはNT26 Cat.1 4Gに対応し、一部のボードではWi-Fiと4Gを切り替え可能
-- [ESP-SR](https://github.com/espressif/esp-sr)によるオフライン音声ウェイクアップとカスタムウェイクワード
-- 2種類の通信方式：[WebSocket](docs/websocket.md)と[MQTT + UDP](docs/mqtt-udp.md)
-- Opusオーディオストリーミングにより、従来のストリーミングASR + LLM + TTS構成とRealtimeエンドツーエンド音声モデルの両方に対応。AEC対応ハードウェアではリアルタイム全二重対話が可能
-- 話者認識、現在話している人を識別 [3D Speaker](https://github.com/modelscope/3D-Speaker)
-- OLED / LCDディスプレイで絵文字や豊かな感情表現を表示し、一部のボードではカメラによる視覚入力にも対応
-- バッテリー表示と電源管理
-- 38言語の画面表示に対応し、音声プロンプトはローカライズ済みリソースを優先して、未収録時は英語へフォールバック
-- ESP32、ESP32-C3、ESP32-C5、ESP32-C6、ESP32-S3、ESP32-P4チッププラットフォーム
-- ホットスポットまたはBluFiによるWi-Fiプロビジョニング
-- デバイス側MCPによるデバイス制御（音量・明るさ調整、アクション制御など）
-- クラウド側MCPで大規模モデル能力を拡張（スマートホーム制御、PCデスクトップ操作、知識検索、メール送受信など）
-- カスタマイズ可能なウェイクワード、フォント、絵文字、チャット背景、オンラインWeb編集に対応 ([カスタムアセットジェネレーター](https://github.com/78/xiaozhi-assets-generator))
+OLEDドライバはI2Cアドレス0x3Cに設定している。通電前に使用するディスプレイモジュールのアドレスを確認すること。
 
-## ハードウェア
+## 2. ファームウェア設定
 
-### ブレッドボード手作り実践
+- ターゲット：esp32c6
+- ボード定義：seeed/xiao-esp32-c6
+- ビルド名：xiao-esp32-c6
+- ESP-IDF：v6.0.1以降
+- ディスプレイ：SSD1306、128×64
+- 言語：日本語（ja-JP）
+- Flash：4 MB、パーティションテーブル：partitions/v2/4m.csv
+- Wake Wordモデル：wn9s_hilexin
 
-詳しい組み立て手順は、以下のガイドをご覧ください：
+画面に表示するWake Word案内は、認識モデルとは独立して日本語向けに表記を変更する。表示文字列の変更によってモデルIDや音声認識動作は変更しない。
 
-👉 [ESP32-S3 ブレッドボードガイド（英語）](https://docs.xiaozhi.me/en/hardware/breadboard-esp32-s3.html)
+## 3. ビルド方法
 
-ブレッドボードのデモ：
+ESP-IDF 6.0.1以降の開発環境を用意し、サブモジュールを含めてリポジトリを取得する。
 
-![ブレッドボードデモ](docs/v1/wiring2.jpg)
+~~~bash
+git clone --recurse-submodules https://github.com/downtheline0141/xiaozhi-c6-companion.git
+cd xiaozhi-c6-companion
+~~~
 
-### 138のボードディレクトリと171のリリースバリアントに対応（一部のみ表示）
+ESP-IDF環境を有効化したターミナルで、以下を実行する。
 
-- <a href="https://oshwhub.com/li-chuang-kai-fa-ban/li-chuang-shi-zhan-pai-esp32-s3-kai-fa-ban" target="_blank" title="立創・実戦派 ESP32-S3 開発ボード">立創・実戦派 ESP32-S3 開発ボード</a>
-- <a href="https://github.com/espressif/esp-box" target="_blank" title="楽鑫 ESP32-S3-BOX-3">楽鑫 ESP32-S3-BOX-3</a>
-- <a href="https://docs.m5stack.com/zh_CN/core/CoreS3" target="_blank" title="M5Stack CoreS3">M5Stack CoreS3</a>
-- <a href="https://docs.m5stack.com/en/atom/Atomic%20Echo%20Base" target="_blank" title="AtomS3R + Echo Base">M5Stack AtomS3R + Echo Base</a>
-- <a href="https://gf.bilibili.com/item/detail/1108782064" target="_blank" title="マジックボタン2.4">マジックボタン2.4</a>
-- <a href="https://www.waveshare.net/shop/ESP32-S3-Touch-AMOLED-1.8.htm" target="_blank" title="微雪電子 ESP32-S3-Touch-AMOLED-1.8">微雪電子 ESP32-S3-Touch-AMOLED-1.8</a>
-- <a href="https://github.com/Xinyuan-LilyGO/T-Circle-S3" target="_blank" title="LILYGO T-Circle-S3">LILYGO T-Circle-S3</a>
-- <a href="https://oshwhub.com/tenclass01/xmini_c3" target="_blank" title="エビ兄さん Mini C3">エビ兄さん Mini C3</a>
-- <a href="https://oshwhub.com/movecall/cuican-ai-pendant-lights-up-y" target="_blank" title="Movecall CuiCan ESP32S3">CuiCan AIペンダント</a>
-- <a href="https://github.com/WMnologo/xingzhi-ai" target="_blank" title="無名科技Nologo-星智-1.54">無名科技Nologo-星智-1.54TFT</a>
-- <a href="https://www.seeedstudio.com/SenseCAP-Watcher-W1-A-p-5979.html" target="_blank" title="SenseCAP Watcher">SenseCAP Watcher</a>
-- <a href="https://www.bilibili.com/video/BV1BHJtz6E2S/" target="_blank" title="ESP-HI 超低コストロボット犬">ESP-HI 超低コストロボット犬</a>
+~~~bash
+python scripts/build.py seeed/xiao-esp32-c6 --name xiao-esp32-c6
+~~~
 
-<div style="display: flex; justify-content: space-between;">
-  <a href="docs/v1/lichuang-s3.jpg" target="_blank" title="立創・実戦派 ESP32-S3 開発ボード">
-    <img src="docs/v1/lichuang-s3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/espbox3.jpg" target="_blank" title="楽鑫 ESP32-S3-BOX3">
-    <img src="docs/v1/espbox3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/m5cores3.jpg" target="_blank" title="M5Stack CoreS3">
-    <img src="docs/v1/m5cores3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/atoms3r.jpg" target="_blank" title="AtomS3R + Echo Base">
-    <img src="docs/v1/atoms3r.jpg" width="240" />
-  </a>
-  <a href="docs/v1/magiclick.jpg" target="_blank" title="マジックボタン2.4">
-    <img src="docs/v1/magiclick.jpg" width="240" />
-  </a>
-  <a href="docs/v1/waveshare.jpg" target="_blank" title="微雪電子 ESP32-S3-Touch-AMOLED-1.8">
-    <img src="docs/v1/waveshare.jpg" width="240" />
-  </a>
-  <a href="docs/v1/lilygo-t-circle-s3.jpg" target="_blank" title="LILYGO T-Circle-S3">
-    <img src="docs/v1/lilygo-t-circle-s3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/xmini-c3.jpg" target="_blank" title="エビ兄さん Mini C3">
-    <img src="docs/v1/xmini-c3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/movecall-cuican-esp32s3.jpg" target="_blank" title="CuiCan">
-    <img src="docs/v1/movecall-cuican-esp32s3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/wmnologo_xingzhi_1.54.jpg" target="_blank" title="無名科技Nologo-星智-1.54">
-    <img src="docs/v1/wmnologo_xingzhi_1.54.jpg" width="240" />
-  </a>
-  <a href="docs/v1/sensecap_watcher.jpg" target="_blank" title="SenseCAP Watcher">
-    <img src="docs/v1/sensecap_watcher.jpg" width="240" />
-  </a>
-  <a href="docs/v1/esp-hi.jpg" target="_blank" title="ESP-HI 超低コストロボット犬">
-    <img src="docs/v1/esp-hi.jpg" width="240" />
-  </a>
-</div>
+ボード設定により4 MB Flash構成と日本語ロケールが選択される。ビルドスクリプトがプロジェクトのビルド処理を実行し、ファームウェアイメージを生成する。
 
-## ソフトウェア
+## 4. 書き込み方法
 
-### ファームウェア書き込み
+XIAO ESP32-C6をUSBでPCに接続し、シリアルポートを確認する（Windowsの例：COM12、Linuxの例：/dev/ttyACM0）。ESP-IDF環境を有効化した状態で以下を実行する。
 
-初心者の方は、まず開発環境を構築せずに書き込み可能なファームウェアを使用することをおすすめします。
+~~~bash
+idf.py -p PORT flash monitor
+~~~
 
-ファームウェアはデフォルトで公式 [xiaozhi.me](https://xiaozhi.me) サーバーに接続します。個人ユーザーはアカウント登録でQwenリアルタイムモデルを無料で利用できます。
+PORTは実際のポート名に置き換える。esptoolで生成済みmerged imageを書き込む場合は、ビルドで生成されたflash offsetsと引数を使用すること。オフセットを推測したり、別ボード・別パーティション構成のイメージを使用したりしないこと。
 
-👉 [初心者向けファームウェア書き込みガイド（英語）](https://docs.xiaozhi.me/en/firmware/flashing.html)
+4 MBのパーティション構成はfactoryアプリ領域とassets領域を持つが、OTA用の2つ目のアプリスロットはない。ファームウェア更新はUSBシリアル経由の書き込みを前提とする。
 
-### 開発環境
+## 5. 開発状況
 
-- Cursor または VSCode
-- ESP-IDFプラグインをインストールしてください。最低要件は[ESP-IDF v6.0.1](https://github.com/espressif/esp-idf/releases/tag/v6.0.1)、推奨は[ESP-IDF `release/v6.1`](https://github.com/espressif/esp-idf/tree/release/v6.1)ブランチです。ESP-IDF 5.xはサポートしません
-- LinuxはWindowsよりも優れており、コンパイルが速く、ドライバの問題も少ない
-- 本プロジェクトはGoogle C++コードスタイルを採用、コード提出時は準拠を確認してください
+- ESP-IDF 6.0.1でビルド成功。
+- XIAO ESP32-C6実機への書き込みと基本動作を確認済み。
+- フォント変更を含む現行ファームウェアの実機テストは完了しており、ユーザー報告では問題なし。
+- Wake Wordのカタカナ表示変更はPR #1で提案中であり、まだ再ビルド・実機確認を行っていない。
+- 日本語ロケールとOLED表示を有効化済み。
+- 日本語グリフの網羅性、長時間安定性、音響・エコー性能、電源余裕などの追加評価まで完了したとはしていない。
 
-`v6.1`リリースタグではなく、`release/v6.1`ブランチを使用してください。このタグではESP32-C3のWi-Fi初期化に失敗する問題が[#2344](https://github.com/78/xiaozhi-esp32/issues/2344)で報告されています。SDKのリビジョンを切り替えた後は、ESP-IDFディレクトリで`git submodule update --init --recursive`を実行し、その`export.sh`を読み込み直してから、本プロジェクトで`idf.py fullclean`を実行して再ビルドしてください。
+## 6. ライセンス・第三者素材について
 
-### 開発者ドキュメント
+上流XiaozhiリポジトリのトップレベルライセンスはMITである。ただし、このライセンスだけで、同梱されるすべてのモデル、音声素材、フォント、ロゴ、商標、クラウドサービスの権利が許諾されるわけではない。
 
-- [カスタム開発ボードガイド](docs/custom-board.md) - シャオジーAI用のカスタム開発ボード作成方法
-- [MCPプロトコルIoT制御使用法](docs/mcp-usage.md) - MCPプロトコルでIoTデバイスを制御する方法
-- [MCPプロトコルインタラクションフロー](docs/mcp-protocol.md) - デバイス側MCPプロトコルの実装方法
-- [MQTT + UDP ハイブリッド通信プロトコルドキュメント](docs/mqtt-udp.md)
-- [詳細なWebSocket通信プロトコルドキュメント](docs/websocket.md)
+本Forkでは、ビルド対象に基づく暫定的な調査資料を公開している。
 
-## 大規模モデル設定
+- FIRMWARE_LICENSE_AUDIT.md：監査範囲、根拠、未解決事項
+- THIRD_PARTY_NOTICES.md：第三者コンポーネント・素材の通知案
+- firmware_license_inventory.csv：コンポーネント・素材の一覧と確認状況
 
-すでにシャオジーAIチャットボットデバイスをお持ちで、公式サーバーに接続済みの場合は、[xiaozhi.me](https://xiaozhi.me) コンソールで設定できます。
+一部のリンク済みライブラリはOSSライセンスを特定しているが、それぞれの表示義務や利用条件に従う必要がある。NotoフォントのサブセットとMaterial Symbolsにも個別のライセンス条件がある。
 
-👉 [バックエンド操作ビデオチュートリアル（旧インターフェース）](https://www.bilibili.com/video/BV1jUCUY2EKM/)
+**再配布・商用販売について未解決の項目：** 日本語および共通OGG音声素材の権利者・再配布条件、WakeNetモデルデータの組み込み・バイナリ再配布に関する個別条件、一部の第三者コンポーネントやランタイムの正確なバージョンに対応する通知・ライセンス本文は、未確認または書面確認が必要である。詳細は監査資料に記載している。このリポジトリに含まれていることや上流のMITライセンスを、ファームウェア全体の商用配布許諾と解釈してはならない。
 
-## 関連オープンソースプロジェクト
+ソースコードの公開と、コンパイル済みファームウェアの配布・販売は別の論点である。バイナリ配布やキット販売の前に未解決項目を確認し、適用されるライセンス本文・著作権表示を配布物へ同梱すること。
 
-個人PCでサーバーをデプロイする場合は、以下のオープンソースプロジェクトを参照してください：
+## 7. 上流・関連プロジェクト
 
-- [xinnan-tech/xiaozhi-esp32-server](https://github.com/xinnan-tech/xiaozhi-esp32-server) Pythonサーバー
-- [joey-zhou/xiaozhi-esp32-server-java](https://github.com/joey-zhou/xiaozhi-esp32-server-java) Javaサーバー
-- [AnimeAIChat/xiaozhi-server-go](https://github.com/AnimeAIChat/xiaozhi-server-go) Golangサーバー
-- [hackers365/xiaozhi-esp32-server-golang](https://github.com/hackers365/xiaozhi-esp32-server-golang) Golangサーバー
-
-シャオジー通信プロトコルを利用した他のクライアントプロジェクト：
-
-- [huangjunsen0406/py-xiaozhi](https://github.com/huangjunsen0406/py-xiaozhi) Pythonクライアント
-- [TOM88812/xiaozhi-android-client](https://github.com/TOM88812/xiaozhi-android-client) Androidクライアント
-- [100askTeam/xiaozhi-linux](http://github.com/100askTeam/xiaozhi-linux) 百問科技提供のLinuxクライアント
-- [78/xiaozhi-sf32](https://github.com/78/xiaozhi-sf32) 思澈科技のBluetoothチップファームウェア
-- [QuecPython/solution-xiaozhiAI](https://github.com/QuecPython/solution-xiaozhiAI) 移遠提供のQuecPythonファームウェア
-
-## プロジェクトについて
-
-これはエビ兄さんがオープンソースで公開しているESP32プロジェクトで、MITライセンスのもと、誰でも無料で、商用利用も可能です。
-
-このプロジェクトを通じて、AIハードウェア開発を理解し、急速に進化する大規模言語モデルを実際のハードウェアデバイスに応用できるようになることを目指しています。
-
-ご意見やご提案があれば、いつでもIssueを提出するか、[Discord](https://discord.gg/C759fGMBcZ) または QQグループ：1034828326 にご参加ください。
-
-## スター履歴
-
-<a href="https://star-history.com/#78/xiaozhi-esp32&Date">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=78/xiaozhi-esp32&type=Date&theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=78/xiaozhi-esp32&type=Date" />
-   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=78/xiaozhi-esp32&type=Date" />
- </picture>
-</a> 
+- 上流プロジェクト：[78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32)
+- 音声認識：[espressif/esp-sr](https://github.com/espressif/esp-sr)
+- ボード固有の配線・設定：[main/boards/seeed/xiao-esp32-c6](main/boards/seeed/xiao-esp32-c6)
