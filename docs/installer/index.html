@@ -20,7 +20,7 @@
 <body>
   <main>
     <h1>Xiaozhi AIコンパニオンキット</h1>
-    <p>XIAO ESP32-C6用ファームウェアを書き込みます。開発環境のインストールは不要です。</p>
+    <p>XIAO ESP32-C6用の完成済みファームウェアを書き込みます。開発環境のインストールやファームウェアのダウンロードは不要です。</p>
 
     <section class="panel">
       <h2>書き込み前の準備</h2>
@@ -29,54 +29,31 @@
         <li>XIAO ESP32-C6とPCを、データ通信対応USBケーブルで接続してください。</li>
         <li>可能であれば、キットを組み立てる前にマイコン単体で書き込んでください。</li>
       </ul>
-      <p class="warning"><strong>注意：</strong>書き込み時にフラッシュの内容が消去されます。保存済みのWi-Fi設定などが初期化される場合があります。書き込み中はUSBケーブルを抜かないでください。</p>
+      <p class="warning"><strong>注意：</strong>新規インストールではフラッシュ消去を伴う場合があります。保存済みのWi-Fi設定などが初期化される可能性があります。書き込み中はUSBケーブルを抜かないでください。</p>
     </section>
 
     <section class="panel">
       <h2>ファームウェアを書き込む</h2>
-      <p>USB接続後、下のボタンを押してシリアルポートを選択してください。表示された確認画面で対象デバイスを確認してからインストールを開始します。</p>
-      <p id="firmware-status" role="status">配布用ファームウェアを確認しています。</p>
-      <esp-web-install-button id="firmware-installer" hidden>
+      <p>USB接続後、下のボタンを押してシリアルポートを選択し、表示された確認画面でインストールを開始してください。</p>
+      <esp-web-install-button manifest="./manifest.json">
         <span slot="unsupported">このブラウザまたは環境はWeb Serialに対応していません。PC版ChromeまたはEdgeでHTTPSのページを開いてください。</span>
         <span slot="not-allowed">安全なHTTPS接続が必要です。このページをHTTPSで開いてください。</span>
       </esp-web-install-button>
       <p class="muted">対象：Seeed Studio XIAO ESP32-C6 / ESP32-C6 / 4 MB Flash</p>
-      <p class="muted">ファームウェア配布元：<a href="https://github.com/downtheline0141/xiaozhi-c6-companion">プロジェクトGitHub</a></p>
+      <p class="muted">ファームウェアはこのページに紐づく固定バイナリを使用します。バージョン情報はインストール確認画面に表示されます。</p>
     </section>
 
     <section class="panel">
       <h2>書き込み後</h2>
       <ol>
-        <li>書き込み完了の表示を確認してからUSBケーブルを抜き差しするか、ボードを再起動します。</li>
-        <li>OLEDと音声出力の起動を確認します。</li>
+        <li>書き込み完了の表示を確認してから、ボードを再起動します。</li>
+        <li>OLEDと音声入出力の起動を確認します。</li>
         <li>本体の案内に従ってWi-FiとXiaozhiサービスの初期設定を行います。</li>
       </ol>
-      <p class="muted">Wi-Fi設定やサーバーアカウントの登録方法は、販売用説明書で確定した手順を案内します。</p>
+      <p class="muted">Wi-Fi設定やサーバーアカウントの登録方法は、購入者向け説明書を確認してください。</p>
     </section>
 
     <p class="muted">非公式の個人開発プロジェクトです。XiaozhiおよびSeeed Studioの公式製品・認定品・提携品ではありません。</p>
   </main>
-  <script>
-    const manifestUrl = "https://raw.githubusercontent.com/downtheline0141/xiaozhi-c6-companion/firmware/manifest.json";
-    const installer = document.getElementById("firmware-installer");
-    const status = document.getElementById("firmware-status");
-    fetch(manifestUrl, { cache: "no-store" })
-      .then((response) => {
-        if (!response.ok) throw new Error("Firmware manifest is not published");
-        return response.json();
-      })
-      .then((manifest) => {
-        if (!manifest.version || !Array.isArray(manifest.builds) || manifest.builds.length === 0) {
-          throw new Error("Invalid firmware manifest");
-        }
-        installer.setAttribute("manifest", manifestUrl);
-        installer.hidden = false;
-        status.textContent = "配布バージョン: " + manifest.version;
-      })
-      .catch(() => {
-        installer.hidden = true;
-        status.textContent = "配布用ファームウェアはまだ公開されていません。公開後、このページから書き込めます。";
-      });
-  </script>
 </body>
 </html>
