@@ -97,6 +97,14 @@ jobs:
           fi
           python scripts/build.py "$BOARD" --name "$VARIANT" "${OPTIONS[@]}"
 
+      - name: Test Candis board support
+        if: matrix.board == 'candis'
+        shell: bash
+        run: |
+          source "$IDF_PATH/export.sh"
+          command -v c++
+          python -m unittest discover -s main/boards/candis/tests -v
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
         with:

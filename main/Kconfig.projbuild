@@ -181,6 +181,9 @@ choice BOARD_TYPE
     config BOARD_TYPE_BREAD_COMPACT_WIFI_CAM
         bool "Bread Compact Wi-Fi + LCD + Camera (面包板)"
         depends on IDF_TARGET_ESP32S3
+    config BOARD_TYPE_CANDIS
+        bool "Candis"
+        depends on IDF_TARGET_ESP32S31
     config BOARD_TYPE_CHD_ESP32S3_BOX
         bool "CHD ESP32-S3-BOX (虫洞)"
         depends on IDF_TARGET_ESP32S3
@@ -1067,6 +1070,15 @@ config USE_AUDIO_PROCESSOR
         Enable the shared AFE uplink path with AEC and VAD. Noise suppression
         is not enabled because this project does not provide an NSNet model.
         Requires ESP32-S3, ESP32-P4, or ESP32-S31 with PSRAM.
+
+config CANDIS_MIC_WEBRTC_NS
+    bool "Suppress noise after dual-microphone fusion"
+    depends on BOARD_TYPE_CANDIS && USE_AUDIO_PROCESSOR
+    default y
+    help
+        Apply WebRTC noise suppression to the 16 kHz signal from the
+        Candis microphone pair. Disable to compare the same microphone
+        processing with and without suppression.
 
 config USE_DEVICE_AEC
     bool "Enable Device-Side AEC"

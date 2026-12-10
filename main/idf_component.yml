@@ -76,6 +76,23 @@ dependencies:
     version: ^0.1
     rules:
     - if: target in [esp32s31]
+  # Candis board support.
+  jlclab/candis:
+    version: ^0.1.0
+    rules:
+    - if: target in [esp32s31] && $CONFIG{BOARD_TYPE_CANDIS} == True
+  jlclab/candis-dock:
+    version: ^0.1.0
+    rules:
+    - if: target in [esp32s31] && $CONFIG{BOARD_TYPE_CANDIS} == True
+  jlclab/tg28-esp:
+    version: ^0.1.0
+    rules:
+    - if: target in [esp32s31] && $CONFIG{BOARD_TYPE_CANDIS} == True
+  espressif/esp_tinyusb:
+    version: ^2.2.1
+    rules:
+    - if: target in [esp32s31] && $CONFIG{BOARD_TYPE_CANDIS} == True
   espressif/esp_lcd_touch_cst816s: ^1.1.2
   waveshare/esp_lcd_touch_cst3530:
     version: ^1.0.0
