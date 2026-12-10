@@ -138,7 +138,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout --orphan firmware
-          git rm -rf .
+          git rm -rf . || true
           mkdir -p xiao-esp32-c6
           cp "$RUNNER_TEMP/firmware-publish/manifest.json" manifest.json
           cp "$RUNNER_TEMP/firmware-publish/SHA256SUMS" SHA256SUMS
