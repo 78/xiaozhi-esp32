@@ -1,0 +1,17 @@
+{
+  "$schema": "https://esphome.github.io/esp-web-tools/manifest.schema.json",
+  "name": "Xiaozhi AI Companion Kit",
+  "version": "0.0.0-unreleased",
+  "new_install_prompt_erase": true,
+  "builds": [
+    {
+      "chipFamily": "ESP32-C6",
+      "parts": [
+        {
+          "path": "firmware/merged-binary.bin",
+          "offset": 0
+        }
+      ]
+    }
+  ]
+}
