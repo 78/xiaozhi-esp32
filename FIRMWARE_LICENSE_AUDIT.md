@@ -22,6 +22,8 @@
 
 ### Japanese locale and fonts
 
+2026-12-10 PR #1 adds the display-only Japanese label `ハイ・レイシン` and a `WAKE_WORD_DISPLAY_NAME` locale entry so the glyphs are included in the locale's font-generation input. This source change has not yet been rebuilt; the binary hashes above describe the earlier tested firmware and do not include this PR change.
+
 The current build uses Japanese locale (`CONFIG_LANGUAGE_JA_JP=y`) while retaining the existing `wn9s_hilexin` wake word; this font task did not change ESP-SR or wake-word configuration. Japanese locale sound files are included by the asset build and remain a separate licensing item.
 
 The C6 board selects `font_noto_sans_basic_14_1` / `font_material_symbols_14_1` in `main/CMakeLists.txt`; the 128×64 display uses a 16-pixel line box (four rows) per the Noto font component documentation. `78/xiaozhi-fonts` says the basic charset is built from the locale's `language.json` strings. The generated 14px font source confirms an explicit subset containing selected hiragana, katakana, and kanji—not all kana or all Japanese kanji. The expected static UI glyph coverage therefore depends on the strings actually used by this locale. For variable Japanese conversation text, `main/assets.cc` advertises `glyph_push: true` with charset `basic`; `main/protocols/protocol.cc::AddClientCapabilities` sends the font descriptor, and `main/protocols/text_glyph_payload.cc` parses pushed glyphs. Actual Japanese server responses with pushed kanji have not been verified. If the service does not send compatible glyph payloads, characters outside the installed subset are not guaranteed to render.
