@@ -6,6 +6,7 @@
 #include <freertos/task.h>
 #include <esp_timer.h>
 
+#include <atomic>
 #include <string>
 #include <mutex>
 #include <deque>
@@ -140,7 +141,7 @@ private:
     esp_timer_handle_t startup_wake_word_hint_timer_ = nullptr;
     esp_timer_handle_t audio_testing_timer_handle_ = nullptr;
     esp_timer_handle_t playback_drain_retry_timer_ = nullptr;
-    uint32_t audio_testing_session_ = 0;   // Ticks are scoped to the session that scheduled them
+    std::atomic<uint32_t> audio_testing_session_{0};   // Ticks are scoped to the session that scheduled them
     int64_t audio_testing_start_ms_ = 0;
     DeviceStateMachine state_machine_;
     ListeningMode listening_mode_ = kListeningModeAutoStop;
