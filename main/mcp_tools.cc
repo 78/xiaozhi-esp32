@@ -25,6 +25,8 @@ constexpr char kTavilyToolName[] = "self.tavily.web_search";
 constexpr char kTavilyApiKeyNvsKey[] = "tavily_api_key";
 constexpr char kFirecrawlToolName[] = "self.firecrawl.web_search";
 constexpr char kFirecrawlApiKeyNvsKey[] = "firecrawl_key";
+constexpr char kSpecStreamToolName[] = "self.specstream.web_search";
+constexpr char kSpecStreamApiKeyNvsKey[] = "specstream_key";
 
 bool IsValidApiKey(std::string_view key, std::size_t max_length) {
     return key.size() <= max_length &&
@@ -162,6 +164,34 @@ ToolResult SearchFirecrawl(const PropertyList& properties) {
     return std::move(*result);
 }
 
+ToolResult SearchSpecStream(const PropertyList& properties) {
+    auto key = LoadApiKey(kSpecStreamApiKeyNvsKey, McpTools::kSpecStreamApiKeyMaxLength);
+    if (key.empty()) {
+        return std::unexpected("SpecStream API key has been cleared");
+    }
+    auto query = properties["query"].value<std::string>();
+    if (!HasSearchQuery(query)) {
+        return std::unexpected("Enter a search query");
+    }
+
+    CJsonUniquePtr request(cJSON_CreateObject());
+    if (!request || !cJSON_AddStringToObject(request.get(), "q", query.c_str()) ||
+        !cJSON_AddNumberToObject(request.get(), "num", 3) ||
+        !cJSON_AddStringToObject(request.get(), "speed", "fast")) {
+        return std::unexpected("Could not create SpecStream request");
+    }
+    auto response = PostSearch("SpecStream", "https://api.specstream.ai/v1/web-search", key,
+                               request.get(), true);
+    if (!response) {
+        return std::unexpected(std::move(response.error()));
+    }
+    auto result = FormatSpecStreamSearchResults(*response, query);
+    if (!result) {
+        return std::unexpected(std::move(result.error()));
+    }
+    return std::move(*result);
+}
+
 void SetTavilyToolEnabled(McpServer& server, bool enabled) {
     if (!enabled) {
         server.RemoveTool(kTavilyToolName);
@@ -184,6 +214,18 @@ void SetFirecrawlToolEnabled(McpServer& server, bool enabled) {
                    "Provide a concise search query. Returns source URLs with snippets.",
                    PropertyList({Property("query", kPropertyTypeString).SetMaxLength(400)}),
                    SearchFirecrawl);
+}
+
+void SetSpecStreamToolEnabled(McpServer& server, bool enabled) {
+    if (!enabled) {
+        server.RemoveTool(kSpecStreamToolName);
+        return;
+    }
+    server.AddTool(kSpecStreamToolName,
+                   "Search the web from this device using the configured SpecStream account. "
+                   "Provide a concise search query. Returns source URLs with snippets.",
+                   PropertyList({Property("query", kPropertyTypeString).SetMaxLength(400)}),
+                   SearchSpecStream);
 }
 
 }  // namespace
@@ -218,6 +260,23 @@ esp_err_t McpTools::SaveFirecrawlApiKey(const std::string& key) {
     auto result = StoreApiKey(kFirecrawlApiKeyNvsKey, key);
     if (result == ESP_OK && was_configured != configured) {
         SetFirecrawlToolEnabled(McpServer::GetInstance(), configured);
+    }
+    return result;
+}
+
+bool McpTools::HasSpecStreamApiKey() {
+    return !LoadApiKey(kSpecStreamApiKeyNvsKey, kSpecStreamApiKeyMaxLength).empty();
+}
+
+esp_err_t McpTools::SaveSpecStreamApiKey(const std::string& key) {
+    if (!IsValidApiKey(key, kSpecStreamApiKeyMaxLength)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const bool was_configured = HasSpecStreamApiKey();
+    const bool configured = !key.empty();
+    auto result = StoreApiKey(kSpecStreamApiKeyNvsKey, key);
+    if (result == ESP_OK && was_configured != configured) {
+        SetSpecStreamToolEnabled(McpServer::GetInstance(), configured);
     }
     return result;
 }
@@ -331,6 +390,9 @@ void McpServer::AddCommonTools() {
     }
     if (McpTools::HasFirecrawlApiKey()) {
         SetFirecrawlToolEnabled(*this, true);
+    }
+    if (McpTools::HasSpecStreamApiKey()) {
+        SetSpecStreamToolEnabled(*this, true);
     }
 
     // Restore the original tools list to the end of the tools list
