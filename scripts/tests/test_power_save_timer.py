@@ -84,7 +84,7 @@ int esp_pm_configure(const esp_pm_config_t* config) {
     return ESP_OK;
 }
 bool sleep_allowed = true;
-int dim_minutes = -1, off_minutes = -1;
+int dim_minutes = -1, off_minutes = -1, clock_minutes = -1;
 struct Settings {
     Settings(const char*, bool) {}
     bool GetBool(const char* key, bool) {
@@ -96,6 +96,7 @@ struct Settings {
         assert(k.size() <= 15);  // NVS key limit
         if (k == "sleep_dim_min") return dim_minutes;
         if (k == "sleep_off_min") return off_minutes;
+        if (k == "clock_min") return clock_minutes;
         return fallback;
     }
 };
@@ -105,9 +106,16 @@ struct AudioService {
     void EnableWakeWordDetection(bool enable) { wake_word_running = enable; }
 };
 struct Codec { void EnableInput(bool) {} };
+std::vector<bool> clock_calls;
+struct Display {
+    void SetPowerSaveMode(bool) {}
+    void SetClockMode(bool on) { clock_calls.push_back(on); }
+};
 struct Board {
     static Board& GetInstance() { static Board board; return board; }
     Codec* GetAudioCodec() { return nullptr; }
+    Display* GetDisplay() { return &display; }
+    Display display;
 };
 struct Application {
     bool idle = true;
@@ -147,7 +155,6 @@ void IoExpanderSetLevel(int pin, int level) {
     ++power_offs;
 }
 float BatterygetPercent(bool) { return 80; }
-struct Display { void SetPowerSaveMode(bool) {} };
 struct Backlight {
     void SetBrightness(int) {}
     void RestoreBrightness() {}
@@ -178,6 +185,78 @@ public:
 int main(int argc, char** argv) {
     assert(argc == 2);
     std::string test = argv[1];
+
+    if (test == "clock_stage_order") {
+        dim_minutes = 1; clock_minutes = 2; off_minutes = 3;
+        PowerSaveTimer timer(-1, 60, 180);
+        int entered = 0, requests = 0;
+        timer.OnEnterSleepMode([&]() { ++entered; });
+        timer.OnShutdownRequest([&]() { ++requests; });
+        timer.SetEnabled(true);
+        Tick(60);
+        assert(entered == 1 && clock_calls.empty() && requests == 0);
+        Tick(59);
+        assert(clock_calls.empty());
+        Tick(1);
+        assert(clock_calls == std::vector<bool>{true});
+        Tick(59);
+        assert(requests == 0);
+        Tick(1);
+        assert(requests == 1);
+        return 0;
+    }
+    if (test == "clock_unset_stays_off") {
+        dim_minutes = 1; off_minutes = 3;
+        PowerSaveTimer timer(-1, 60, 180);
+        int entered = 0, requests = 0;
+        timer.OnEnterSleepMode([&]() { ++entered; });
+        timer.OnShutdownRequest([&]() { ++requests; });
+        timer.SetEnabled(true);
+        Tick(240);
+        assert(entered == 1 && requests == 1 && clock_calls.empty());
+        return 0;
+    }
+    if (test == "clock_disable_midstage") {
+        dim_minutes = 1; clock_minutes = 2; off_minutes = 0;
+        PowerSaveTimer timer(-1, 60, -1);
+        timer.OnEnterSleepMode([]() {});
+        timer.SetEnabled(true);
+        Tick(120);
+        assert(clock_calls == std::vector<bool>{true});
+        clock_minutes = 0;
+        Tick(1);
+        assert((clock_calls == std::vector<bool>{true, false}));
+        Tick(120);
+        assert((clock_calls == std::vector<bool>{true, false}));
+        return 0;
+    }
+    if (test == "clock_wakeup_exits_with_sleep") {
+        dim_minutes = 1; clock_minutes = 2; off_minutes = 0;
+        PowerSaveTimer timer(-1, 60, -1);
+        int entered = 0, exited = 0;
+        timer.OnEnterSleepMode([&]() { ++entered; });
+        timer.OnExitSleepMode([&]() { ++exited; });
+        timer.SetEnabled(true);
+        Tick(120);
+        assert(entered == 1 && clock_calls == std::vector<bool>{true});
+        timer.WakeUp();
+        assert((exited == 1 && clock_calls == std::vector<bool>{true, false}));
+        return 0;
+    }
+    if (test == "clock_callbacks_override") {
+        dim_minutes = 1; clock_minutes = 2; off_minutes = 0;
+        PowerSaveTimer timer(-1, 60, -1);
+        int entered_clock = 0, exited_clock = 0;
+        timer.OnEnterSleepMode([]() {});
+        timer.OnEnterClockMode([&]() { ++entered_clock; });
+        timer.OnExitClockMode([&]() { ++exited_clock; });
+        timer.SetEnabled(true);
+        Tick(120);
+        assert(entered_clock == 1 && exited_clock == 0 && clock_calls.empty());
+        timer.WakeUp();
+        assert(exited_clock == 1 && clock_calls.empty());
+        return 0;
+    }
 
     if (test == "disable_active_sleep" || test == "disable_dim_active_sleep") {
         wake_word_running = true;
@@ -375,6 +454,21 @@ int main(int argc, char** argv) {
 
     def run_case(self, name):
         subprocess.run([self.binary, name], check=True)
+
+    def test_clock_stage_order(self):
+        self.run_case("clock_stage_order")
+
+    def test_clock_unset_stays_off(self):
+        self.run_case("clock_unset_stays_off")
+
+    def test_clock_disable_midstage(self):
+        self.run_case("clock_disable_midstage")
+
+    def test_clock_wakeup_exits_with_sleep(self):
+        self.run_case("clock_wakeup_exits_with_sleep")
+
+    def test_clock_callbacks_override(self):
+        self.run_case("clock_callbacks_override")
 
     def test_request_once_per_idle_cycle(self):
         self.run_case("once")

@@ -4,7 +4,9 @@
     "builds": [
         {
             "name": "lc-s3-wifi-1.54tft",
-            "sdkconfig_append": []
+            "sdkconfig_append": [
+                "CONFIG_LV_FONT_MONTSERRAT_48=y"
+            ]
         }
     ]
 }

@@ -32,6 +32,7 @@ public:
     virtual void ClearTextGlyphs() override;
     virtual bool SetTextFont(std::shared_ptr<LvglFont> text_font) override;
     virtual bool SupportsGuiOperations() const override { return true; }
+    virtual void SetClockMode(bool on) override;
 
 protected:
     esp_pm_lock_handle_t pm_lock_ = nullptr;
@@ -52,6 +53,17 @@ protected:
     std::chrono::system_clock::time_point last_status_update_time_;
     esp_timer_handle_t notification_timer_ = nullptr;
     int last_displayed_clock_min_ = -1;   // -1 forces update on first idle tick
+    lv_obj_t* clock_screen_ = nullptr;
+    lv_obj_t* clock_label_ = nullptr;
+    lv_obj_t* clock_notify_label_ = nullptr;
+    lv_obj_t* pre_clock_screen_ = nullptr;
+    bool clock_24h_ = true;
+
+    void ShowClockScreen();
+    void HideClockScreen();
+    // The screen the main UI lives on. Never clock_screen_: HideClockScreen()
+    // deletes that object and would take a UI built on it down with it.
+    lv_obj_t* MainScreen();
     std::unique_ptr<DynamicGlyphCache> dynamic_glyph_cache_;
 
     friend class DisplayLockGuard;
