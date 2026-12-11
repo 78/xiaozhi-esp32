@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <expected>
 #include <string>
+#include <string_view>
 
 #include "cJSON.h"
 
@@ -29,6 +30,27 @@ inline std::string TruncateUtf8(std::string text, size_t max_bytes) {
     }
     text.resize(cut);
     return text;
+}
+
+// Percent-encode a URL query component (RFC 3986): the unreserved characters
+// pass through, every other byte, UTF-8 included, becomes %XX.
+inline std::string UrlEncodeComponent(std::string_view text) {
+    constexpr char kHex[] = "0123456789ABCDEF";
+    std::string encoded;
+    encoded.reserve(text.size() * 3);
+    for (const unsigned char c : text) {
+        const bool unreserved = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                                (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' ||
+                                c == '~';
+        if (unreserved) {
+            encoded.push_back(static_cast<char>(c));
+        } else {
+            encoded.push_back('%');
+            encoded.push_back(kHex[c >> 4]);
+            encoded.push_back(kHex[c & 0x0F]);
+        }
+    }
+    return encoded;
 }
 
 // Read the response body with a hard byte ceiling. Works for chunked
@@ -167,9 +189,9 @@ std::expected<std::string, std::string> ReadJsonClipped(HttpT& http, size_t max_
 
 // Format an optional answer and a result array as tool output text. Snippet
 // and result truncation happen on UTF-8 character boundaries so the MCP reply
-// always decodes.
-inline std::string FormatSearchResultItems(cJSON* answer, cJSON* results, const char* snippet_key,
-                                           const std::string& query) {
+// always decodes. url_key and snippet_key name the fields of one result item.
+inline std::string FormatSearchResultItems(cJSON* answer, cJSON* results, const char* url_key,
+                                           const char* snippet_key, const std::string& query) {
     constexpr size_t kSnippetMaxBytes = 300;
     constexpr size_t kResultMaxBytes = 5000;
     std::string result;
@@ -184,7 +206,7 @@ inline std::string FormatSearchResultItems(cJSON* answer, cJSON* results, const 
         for (int i = 0; i < count; i++) {
             cJSON *item = cJSON_GetArrayItem(results, i);
             cJSON *title = cJSON_GetObjectItem(item, "title");
-            cJSON *url = cJSON_GetObjectItem(item, "url");
+            cJSON* url = cJSON_GetObjectItem(item, url_key);
             cJSON *content = cJSON_GetObjectItem(item, snippet_key);
             if (i > 0) result += "\n---\n";
             result += std::to_string(i + 1) + ". ";
@@ -220,6 +242,11 @@ inline std::string FormatSearchResultItems(cJSON* answer, cJSON* results, const 
     return result;
 }
 
+inline std::string FormatSearchResultItems(cJSON* answer, cJSON* results, const char* snippet_key,
+                                           const std::string& query) {
+    return FormatSearchResultItems(answer, results, "url", snippet_key, query);
+}
+
 // Parse a Tavily search response and format it as tool output text.
 inline std::expected<std::string, std::string> FormatWebSearchResults(
     const std::string& response_json, const std::string& query) {
@@ -244,6 +271,29 @@ inline std::expected<std::string, std::string> FormatFirecrawlSearchResults(
     cJSON* data = cJSON_GetObjectItem(resp_json, "data");
     auto result =
         FormatSearchResultItems(nullptr, cJSON_GetObjectItem(data, "web"), "description", query);
+    cJSON_Delete(resp_json);
+    return result;
+}
+
+// Parse a SearchApi Google Light response and format its organic results. A
+// search with no results answers HTTP 200 with an error message instead of
+// organic_results; any other error message is reported as the tool error.
+inline std::expected<std::string, std::string> FormatSearchApiSearchResults(
+    const std::string& response_json, const std::string& query) {
+    cJSON* resp_json = cJSON_Parse(response_json.c_str());
+    if (!resp_json) {
+        return std::unexpected("Failed to parse SearchApi response");
+    }
+    cJSON* results = cJSON_GetObjectItem(resp_json, "organic_results");
+    cJSON* error = cJSON_GetObjectItem(resp_json, "error");
+    if (!cJSON_IsArray(results) && cJSON_IsString(error) && error->valuestring &&
+        std::string_view(error->valuestring).find("didn't return any results") ==
+            std::string_view::npos) {
+        std::string message = std::string("SearchApi error: ") + error->valuestring;
+        cJSON_Delete(resp_json);
+        return std::unexpected(std::move(message));
+    }
+    auto result = FormatSearchResultItems(nullptr, results, "link", "snippet", query);
     cJSON_Delete(resp_json);
     return result;
 }
