@@ -1,6 +1,7 @@
 import json
 import os
 import shlex
+import urllib.parse
 import shutil
 import subprocess
 import tempfile
@@ -240,6 +241,50 @@ int main() {
     auto firecrawl_web = FormatFirecrawlSearchResults(firecrawl, "web");
     cJSON_AddStringToObject(out, "firecrawl_web", firecrawl_web ? firecrawl_web->c_str() : "<err>");
 
+    // UrlEncodeComponent: unreserved characters pass, everything else (space,
+    // reserved punctuation, UTF-8 bytes) is percent-encoded with upper-case hex.
+    cJSON_AddStringToObject(out, "encode_unreserved",
+                            UrlEncodeComponent("AZaz09-._~").c_str());
+    cJSON_AddStringToObject(out, "encode_space", UrlEncodeComponent("sample query").c_str());
+    cJSON_AddStringToObject(out, "encode_mixed",
+                            UrlEncodeComponent("C++ & \"rust\" #esp32 \xe5\x8c\x97\xe4\xba\xac 100%/?=").c_str());
+    cJSON_AddStringToObject(out, "encode_empty", UrlEncodeComponent("").c_str());
+
+    // FormatSearchApiSearchResults: parse error, the no-results answer (HTTP 200
+    // with an error message and no organic_results), another error message,
+    // and organic results read from "link" and "snippet".
+    auto searchapi_error = FormatSearchApiSearchResults("not json {", "nothing");
+    cJSON_AddBoolToObject(out, "searchapi_parse_is_error", !searchapi_error);
+    cJSON_AddStringToObject(out, "searchapi_parse_msg",
+                            searchapi_error ? "" : searchapi_error.error().c_str());
+
+    auto searchapi_none = FormatSearchApiSearchResults(
+        "{\"search_metadata\":{\"status\":\"Success\"},"
+        "\"error\":\"Google didn't return any results.\"}", "nothing");
+    cJSON_AddStringToObject(out, "searchapi_none",
+                            searchapi_none ? searchapi_none->c_str() : "<err>");
+
+    auto searchapi_failed = FormatSearchApiSearchResults(
+        "{\"error\":\"Unsupported `num` parameter value.\"}", "nothing");
+    cJSON_AddBoolToObject(out, "searchapi_failed_is_error", !searchapi_failed);
+    cJSON_AddStringToObject(out, "searchapi_failed_msg",
+                            searchapi_failed ? "" : searchapi_failed.error().c_str());
+
+    auto searchapi_empty = FormatSearchApiSearchResults("{\"organic_results\":[]}", "nothing");
+    cJSON_AddStringToObject(out, "searchapi_empty",
+                            searchapi_empty ? searchapi_empty->c_str() : "<err>");
+
+    std::string searchapi =
+        "{\"search_metadata\":{\"status\":\"Success\"},\"organic_results\":["
+        "{\"position\":1,\"title\":\"First\",\"link\":\"https://a.example/\","
+        "\"displayed_link\":\"a.example\",\"snippet\":\"a" + Repeat("\xe4\xb8\xad", 100) + "\"},"
+        "{\"position\":2,\"title\":\"Second\",\"link\":\"https://b.example/\","
+        "\"snippet\":\"short\"},"
+        "{\"position\":3,\"title\":\"Third\",\"link\":\"https://c.example/\"}],"
+        "\"pagination\":{\"current\":1}}";
+    auto searchapi_web = FormatSearchApiSearchResults(searchapi, "web");
+    cJSON_AddStringToObject(out, "searchapi_web", searchapi_web ? searchapi_web->c_str() : "<err>");
+
     char* printed = cJSON_PrintUnformatted(out);
     puts(printed);
     free(printed);
@@ -364,6 +409,30 @@ class WebSearchFormatTest(unittest.TestCase):
         self.assertNotIn("Answer:", text)
         self.assertTrue(text.startswith("1. First\n   URL: https://a.example/\n   a" + "中" * 99 + "...\n"))
         self.assertTrue(text.endswith("\n---\n2. Second\n   URL: https://b.example/\n   short\n"))
+
+    def test_url_encode_component(self):
+        r = self.results
+        self.assertEqual(r["encode_unreserved"], "AZaz09-._~")
+        self.assertEqual(r["encode_space"], "sample%20query")
+        mixed = 'C++ & "rust" #esp32 北京 100%/?='
+        self.assertEqual(r["encode_mixed"], urllib.parse.quote(mixed, safe=""))
+        self.assertEqual(urllib.parse.unquote(r["encode_mixed"]), mixed)
+        self.assertEqual(r["encode_empty"], "")
+
+    def test_searchapi_results(self):
+        r = self.results
+        self.assertTrue(r["searchapi_parse_is_error"])
+        self.assertEqual(r["searchapi_parse_msg"], "Failed to parse SearchApi response")
+        self.assertEqual(r["searchapi_none"], "No results found for: nothing")
+        self.assertTrue(r["searchapi_failed_is_error"])
+        self.assertEqual(r["searchapi_failed_msg"],
+                         "SearchApi error: Unsupported `num` parameter value.")
+        self.assertEqual(r["searchapi_empty"], "No results found for: nothing")
+        text = r["searchapi_web"]
+        self.assertNotIn("Answer:", text)
+        self.assertTrue(text.startswith("1. First\n   URL: https://a.example/\n   a" + "中" * 99 + "...\n"))
+        self.assertIn("\n---\n2. Second\n   URL: https://b.example/\n   short\n", text)
+        self.assertTrue(text.endswith("\n---\n3. Third\n   URL: https://c.example/\n"))
 
 
 if __name__ == "__main__":

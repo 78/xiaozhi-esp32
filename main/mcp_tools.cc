@@ -25,6 +25,12 @@ constexpr char kTavilyToolName[] = "self.tavily.web_search";
 constexpr char kTavilyApiKeyNvsKey[] = "tavily_api_key";
 constexpr char kFirecrawlToolName[] = "self.firecrawl.web_search";
 constexpr char kFirecrawlApiKeyNvsKey[] = "firecrawl_key";
+constexpr char kSearchApiToolName[] = "self.searchapi.web_search";
+constexpr char kSearchApiApiKeyNvsKey[] = "searchapi_key";
+// Google Light answers with the organic results in a few KB. The full Google
+// engine adds knowledge panels and videos that pass the 16 KB response ceiling.
+constexpr char kSearchApiUrl[] =
+    "https://www.searchapi.io/api/v1/search?engine=google_light&num=3&q=";
 
 bool IsValidApiKey(std::string_view key, std::size_t max_length) {
     return key.size() <= max_length &&
@@ -65,24 +71,23 @@ esp_err_t StoreApiKey(const char* nvs_key, const std::string& key) {
     return result;
 }
 
-std::expected<std::string, std::string> PostSearch(const std::string& provider, const char* url,
-                                                   const std::string& key, cJSON* request,
-                                                   bool clip_strings) {
-    CJsonStringUniquePtr body(cJSON_PrintUnformatted(request));
-    if (!body) {
-        return std::unexpected("Could not encode " + provider + " request");
-    }
-
+// Send one search request with a Bearer key and read the body under the
+// response ceiling. A null body sends the request without content.
+std::expected<std::string, std::string> SendSearch(const std::string& provider, const char* method,
+                                                   const std::string& url, const std::string& key,
+                                                   const char* body, bool clip_strings) {
     auto network = Board::GetInstance().GetNetwork();
     auto http = network ? network->CreateHttp(4) : nullptr;
     if (!http) {
         return std::unexpected("Network unavailable");
     }
     http->SetTimeout(8000);
-    http->SetHeader("Content-Type", "application/json");
     http->SetHeader("Authorization", "Bearer " + key);
-    http->SetContent(std::string(body.get()));
-    if (auto opened = http->Open("POST", url); !opened) {
+    if (body) {
+        http->SetHeader("Content-Type", "application/json");
+        http->SetContent(std::string(body));
+    }
+    if (auto opened = http->Open(method, url); !opened) {
         return std::unexpected("Could not connect to " + provider + ": " +
                                opened.error().ToString());
     }
@@ -100,6 +105,22 @@ std::expected<std::string, std::string> PostSearch(const std::string& provider, 
                      : ReadBounded(*http, kMaxWebSearchResponseBytes);
     http->Close();
     return response;
+}
+
+std::expected<std::string, std::string> PostSearch(const std::string& provider, const char* url,
+                                                   const std::string& key, cJSON* request,
+                                                   bool clip_strings) {
+    CJsonStringUniquePtr body(cJSON_PrintUnformatted(request));
+    if (!body) {
+        return std::unexpected("Could not encode " + provider + " request");
+    }
+    return SendSearch(provider, "POST", url, key, body.get(), clip_strings);
+}
+
+std::expected<std::string, std::string> GetSearch(const std::string& provider,
+                                                  const std::string& url, const std::string& key,
+                                                  bool clip_strings) {
+    return SendSearch(provider, "GET", url, key, nullptr, clip_strings);
 }
 
 bool HasSearchQuery(const std::string& query) {
@@ -162,6 +183,28 @@ ToolResult SearchFirecrawl(const PropertyList& properties) {
     return std::move(*result);
 }
 
+ToolResult SearchSearchApi(const PropertyList& properties) {
+    auto key = LoadApiKey(kSearchApiApiKeyNvsKey, McpTools::kSearchApiApiKeyMaxLength);
+    if (key.empty()) {
+        return std::unexpected("SearchApi API key has been cleared");
+    }
+    auto query = properties["query"].value<std::string>();
+    if (!HasSearchQuery(query)) {
+        return std::unexpected("Enter a search query");
+    }
+
+    auto response =
+        GetSearch("SearchApi", std::string(kSearchApiUrl) + UrlEncodeComponent(query), key, true);
+    if (!response) {
+        return std::unexpected(std::move(response.error()));
+    }
+    auto result = FormatSearchApiSearchResults(*response, query);
+    if (!result) {
+        return std::unexpected(std::move(result.error()));
+    }
+    return std::move(*result);
+}
+
 void SetTavilyToolEnabled(McpServer& server, bool enabled) {
     if (!enabled) {
         server.RemoveTool(kTavilyToolName);
@@ -184,6 +227,18 @@ void SetFirecrawlToolEnabled(McpServer& server, bool enabled) {
                    "Provide a concise search query. Returns source URLs with snippets.",
                    PropertyList({Property("query", kPropertyTypeString).SetMaxLength(400)}),
                    SearchFirecrawl);
+}
+
+void SetSearchApiToolEnabled(McpServer& server, bool enabled) {
+    if (!enabled) {
+        server.RemoveTool(kSearchApiToolName);
+        return;
+    }
+    server.AddTool(kSearchApiToolName,
+                   "Search Google from this device using the configured SearchApi account. "
+                   "Provide a concise search query. Returns source URLs with snippets.",
+                   PropertyList({Property("query", kPropertyTypeString).SetMaxLength(400)}),
+                   SearchSearchApi);
 }
 
 }  // namespace
@@ -218,6 +273,23 @@ esp_err_t McpTools::SaveFirecrawlApiKey(const std::string& key) {
     auto result = StoreApiKey(kFirecrawlApiKeyNvsKey, key);
     if (result == ESP_OK && was_configured != configured) {
         SetFirecrawlToolEnabled(McpServer::GetInstance(), configured);
+    }
+    return result;
+}
+
+bool McpTools::HasSearchApiApiKey() {
+    return !LoadApiKey(kSearchApiApiKeyNvsKey, kSearchApiApiKeyMaxLength).empty();
+}
+
+esp_err_t McpTools::SaveSearchApiApiKey(const std::string& key) {
+    if (!IsValidApiKey(key, kSearchApiApiKeyMaxLength)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const bool was_configured = HasSearchApiApiKey();
+    const bool configured = !key.empty();
+    auto result = StoreApiKey(kSearchApiApiKeyNvsKey, key);
+    if (result == ESP_OK && was_configured != configured) {
+        SetSearchApiToolEnabled(McpServer::GetInstance(), configured);
     }
     return result;
 }
@@ -331,6 +403,9 @@ void McpServer::AddCommonTools() {
     }
     if (McpTools::HasFirecrawlApiKey()) {
         SetFirecrawlToolEnabled(*this, true);
+    }
+    if (McpTools::HasSearchApiApiKey()) {
+        SetSearchApiToolEnabled(*this, true);
     }
 
     // Restore the original tools list to the end of the tools list
