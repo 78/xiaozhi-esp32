@@ -94,11 +94,12 @@ class McpServerTest(unittest.TestCase):
                 #include "esp_err.h"
                 using nvs_handle_t = unsigned;
                 constexpr int NVS_READONLY = 0, NVS_READWRITE = 1;
-                inline std::string saved_tavily_key, saved_firecrawl_key;
+                inline std::string saved_tavily_key, saved_firecrawl_key, saved_searchapi_key;
                 inline std::string& SavedKey(std::string_view key) {
                     if (key.size() > 15) std::abort();  // NVS_KEY_NAME_MAX_SIZE - 1
                     if (key == "tavily_api_key") return saved_tavily_key;
                     if (key == "firecrawl_key") return saved_firecrawl_key;
+                    if (key == "searchapi_key") return saved_searchapi_key;
                     std::abort();
                 }
                 inline int nvs_open(const char*, int, nvs_handle_t* nvs) {
@@ -151,6 +152,19 @@ class McpServerTest(unittest.TestCase):
                     }
                     void SetContent(std::string value) { body = std::move(value); }
                     NetworkResult<void> Open(const std::string& method, const std::string& url) {
+                        if (method == "GET") {
+                            // SearchApi: the query is percent-encoded into the URL, the key
+                            // travels only in the Authorization header, and nothing is posted.
+                            const bool searchapi =
+                                url == "https://www.searchapi.io/api/v1/search"
+                                       "?engine=google_light&num=3&q=sample%20query" &&
+                                authorization == "Bearer sa-host-test" && body.empty();
+                            if (!searchapi || url.find("sa-host-test") != std::string::npos) {
+                                std::abort();
+                            }
+                            sample = kSearchApiSample;
+                            return {};
+                        }
                         const bool tavily = url == "https://api.tavily.com/search" &&
                                             authorization == "Bearer tvly-host-test";
                         const bool firecrawl =
@@ -179,6 +193,10 @@ class McpServerTest(unittest.TestCase):
                     static constexpr std::string_view kFirecrawlSample =
                         R"({"success":true,"data":{"web":[{"title":"Host Firecrawl result",)"
                         R"("url":"https://example.com/","description":"host snippet"}]}})";
+                    static constexpr std::string_view kSearchApiSample =
+                        R"({"search_metadata":{"status":"Success"},"organic_results":[{)"
+                        R"("position":1,"title":"Host SearchApi result",)"
+                        R"("link":"https://example.net/","snippet":"host snippet"}]})";
                     std::string_view sample;
                     bool read = false;
                     std::string authorization, body;
@@ -321,9 +339,10 @@ class McpServerTest(unittest.TestCase):
                         [](const PropertyList&) -> ToolResult { return true; });
                 }
                 if (mode == "tavily" || mode == "tavily-boot" || mode == "firecrawl" ||
-                    mode == "firecrawl-boot") {
+                    mode == "firecrawl-boot" || mode == "searchapi" || mode == "searchapi-boot") {
                     if (mode == "tavily-boot") saved_tavily_key = "tvly-host-test";
                     if (mode == "firecrawl-boot") saved_firecrawl_key = "fc-host-test";
+                    if (mode == "searchapi-boot") saved_searchapi_key = "sa-host-test";
                     server.AddCommonTools();
                 }
                 McpServer::ResponseSender sender;
@@ -340,6 +359,11 @@ class McpServerTest(unittest.TestCase):
                     } else if (request == ":set-firecrawl-key" || request == ":clear-firecrawl-key") {
                         if (McpTools::SaveFirecrawlApiKey(
                                 request == ":set-firecrawl-key" ? "fc-host-test" : "") != ESP_OK)
+                            std::abort();
+                    } else if (request == ":set-searchapi-key" ||
+                               request == ":clear-searchapi-key") {
+                        if (McpTools::SaveSearchApiApiKey(
+                                request == ":set-searchapi-key" ? "sa-host-test" : "") != ESP_OK)
                             std::abort();
                     } else {
                         server.ParseMessage(request, sender);
@@ -490,6 +514,37 @@ class McpServerTest(unittest.TestCase):
         names = [tool["name"] for tool in response["result"]["tools"]]
         self.assertIn("self.firecrawl.web_search", names)
         self.assertNotIn("self.tavily.web_search", names)
+        self.assertNotIn("self.searchapi.web_search", names)
+
+    def test_searchapi_registration_tracks_key(self):
+        name = "self.searchapi.web_search"
+
+        def search(request_id):
+            return self.call(request_id, name, {"query": "sample query"})
+
+        responses = self.responses([
+            self.modern(1), search(2), ":set-searchapi-key", self.modern(3),
+            search(4), ":clear-searchapi-key", self.modern(5), search(6),
+        ], mode="searchapi", expected_count=6)
+        by_id = {reply["id"]: reply for reply in responses}
+        self.assertNotIn(name, [tool["name"] for tool in by_id[1]["result"]["tools"]])
+        self.assert_error(by_id[2], 2, -32602, "Unknown tool: " + name)
+        names = [tool["name"] for tool in by_id[3]["result"]["tools"]]
+        self.assertIn(name, names)
+        self.assertNotIn("self.tavily.web_search", names)
+        self.assertNotIn("self.firecrawl.web_search", names)
+        self.assertNotIn("sa-host-test", json.dumps(by_id[3]))
+        self.assertEqual(by_id[4]["result"]["content"][0]["text"],
+                         "1. Host SearchApi result\n   URL: https://example.net/\n   host snippet\n")
+        self.assertNotIn(name, [tool["name"] for tool in by_id[5]["result"]["tools"]])
+        self.assert_error(by_id[6], 6, -32602, "Unknown tool: " + name)
+
+    def test_searchapi_is_registered_at_boot_with_a_saved_key(self):
+        response, = self.responses([self.modern(1)], mode="searchapi-boot")
+        names = [tool["name"] for tool in response["result"]["tools"]]
+        self.assertIn("self.searchapi.web_search", names)
+        self.assertNotIn("self.tavily.web_search", names)
+        self.assertNotIn("self.firecrawl.web_search", names)
 
     @staticmethod
     def modern(request_id, method="tools/list", params=None, capabilities=None):

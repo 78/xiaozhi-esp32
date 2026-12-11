@@ -401,6 +401,14 @@ constexpr Translation kFirecrawlTranslations[] = {
     {"zh-TW", "api_key.help", "填寫金鑰以啟用 Firecrawl 搜尋，清除金鑰即可停用。"},
     {"zh-TW", "api_key.invalid", "請輸入有效的 Firecrawl API 金鑰，或清空此欄位。"},
 };
+constexpr Translation kSearchApiTranslations[] = {
+    {"zh-CN", "api_key.label", "SearchApi API 密钥"},
+    {"zh-CN", "api_key.help", "填写密钥以启用 SearchApi 搜索，清除密钥即可停用。"},
+    {"zh-CN", "api_key.invalid", "请输入有效的 SearchApi API 密钥，或清空此字段。"},
+    {"zh-TW", "api_key.label", "SearchApi API 金鑰"},
+    {"zh-TW", "api_key.help", "填寫金鑰以啟用 SearchApi 搜尋，清除金鑰即可停用。"},
+    {"zh-TW", "api_key.invalid", "請輸入有效的 SearchApi API 金鑰，或清空此欄位。"},
+};
 
 SaveResult SaveApiKey(const Values& values, esp_err_t (*save)(const std::string&),
                       const char* invalid_message) {
@@ -427,6 +435,11 @@ SaveResult SaveTavilyKey(const Values& values) {
 SaveResult SaveFirecrawlKey(const Values& values) {
     return SaveApiKey(values, McpTools::SaveFirecrawlApiKey,
                       "Enter a valid Firecrawl API key or clear the field.");
+}
+
+SaveResult SaveSearchApiKey(const Values& values) {
+    return SaveApiKey(values, McpTools::SaveSearchApiApiKey,
+                      "Enter a valid SearchApi API key or clear the field.");
 }
 
 SaveResult SaveOta(const Values& values) {
@@ -508,62 +521,100 @@ SaveResult SaveSleep(const Values& submitted) {
 
 std::vector<wifi_config::Group> MakeXiaozhiPortalSettings() {
     using namespace wifi_config;
-    return {
-        {.id = "ota",
-         .title = "OTA",
-         .fields = {{.id = "ota_url", .label = "Custom OTA URL",
-                     .help = "Leave blank to use the default OTA server.",
-                     .max_length = Ota::kMaxUrlLength}},
-         .translations = kOtaTranslations,
-         .load = [] {
-             Settings settings("wifi", false);
-             auto url = settings.GetString("ota_url");
-             if (!Ota::IsValidUrl(url)) {
-                 url.clear();
-             }
-             return Values{{"ota_url", std::move(url)}};
-         },
-         .save = SaveOta},
-        {.id = "sleep",
-         .title = "Sleep mode",
-         .help = "Leave a timer blank to use the board default. Enter 0 to disable that timer.",
-         .fields = {
-             {.id = "enabled", .type = FieldType::Boolean, .label = "Sleep mode"},
-             {.id = "dim", .type = FieldType::Integer, .label = "Screen dim after", .unit = "min",
-              .min = 0, .max = 1440, .enabled_by = "enabled"},
-             {.id = "off", .type = FieldType::Integer, .label = "Power off after", .unit = "min",
-              .min = 0, .max = 1440, .enabled_by = "enabled"},
-         },
-         .translations = kSleepTranslations,
-         .load = LoadSleep,
-         .save = SaveSleep},
-        {.id = "tavily",
-         .title = "Tavily",
-         .fields = {{.id = "api_key",
-                     .label = "Tavily API Key",
-                     .help = "Enter a key to enable Tavily search. Clear the key to disable it.",
-                     .max_length = McpTools::kTavilyApiKeyMaxLength,
-                     .clearable = true}},
-         .translations = kTavilyTranslations,
-         .load =
-             [] {
-                 const bool configured = McpTools::HasTavilyApiKey();
-                 return Values{{"api_key", std::string(configured ? kApiKeyPlaceholder : "")}};
-             },
-         .save = SaveTavilyKey},
-        {.id = "firecrawl",
-         .title = "Firecrawl",
-         .fields = {{.id = "api_key",
-                     .label = "Firecrawl API Key",
-                     .help = "Enter a key to enable Firecrawl search. Clear the key to disable it.",
-                     .max_length = McpTools::kFirecrawlApiKeyMaxLength,
-                     .clearable = true}},
-         .translations = kFirecrawlTranslations,
-         .load =
-             [] {
-                 const bool configured = McpTools::HasFirecrawlApiKey();
-                 return Values{{"api_key", std::string(configured ? kApiKeyPlaceholder : "")}};
-             },
-         .save = SaveFirecrawlKey},
-    };
+    // The groups are appended one at a time. A single initializer list with
+    // every group builds them all in this frame at once, which passes the
+    // firmware's stack frame limit with more than four groups.
+    std::vector<Group> groups;
+    groups.reserve(5);
+    groups.push_back({.id = "ota",
+                      .title = "OTA",
+                      .fields = {{.id = "ota_url",
+                                  .label = "Custom OTA URL",
+                                  .help = "Leave blank to use the default OTA server.",
+                                  .max_length = Ota::kMaxUrlLength}},
+                      .translations = kOtaTranslations,
+                      .load =
+                          [] {
+                              Settings settings("wifi", false);
+                              auto url = settings.GetString("ota_url");
+                              if (!Ota::IsValidUrl(url)) {
+                                  url.clear();
+                              }
+                              return Values{{"ota_url", std::move(url)}};
+                          },
+                      .save = SaveOta});
+    groups.push_back({.id = "sleep",
+                      .title = "Sleep mode",
+                      .help = "Leave a timer blank to use the board default. Enter 0 to disable "
+                              "that timer.",
+                      .fields =
+                          {
+                              {.id = "enabled", .type = FieldType::Boolean, .label = "Sleep mode"},
+                              {.id = "dim",
+                               .type = FieldType::Integer,
+                               .label = "Screen dim after",
+                               .unit = "min",
+                               .min = 0,
+                               .max = 1440,
+                               .enabled_by = "enabled"},
+                              {.id = "off",
+                               .type = FieldType::Integer,
+                               .label = "Power off after",
+                               .unit = "min",
+                               .min = 0,
+                               .max = 1440,
+                               .enabled_by = "enabled"},
+                          },
+                      .translations = kSleepTranslations,
+                      .load = LoadSleep,
+                      .save = SaveSleep});
+    groups.push_back({.id = "tavily",
+                      .title = "Tavily",
+                      .fields = {{.id = "api_key",
+                                  .label = "Tavily API Key",
+                                  .help = "Enter a key to enable Tavily search. Clear the key to "
+                                          "disable it.",
+                                  .max_length = McpTools::kTavilyApiKeyMaxLength,
+                                  .clearable = true}},
+                      .translations = kTavilyTranslations,
+                      .load =
+                          [] {
+                              const bool configured = McpTools::HasTavilyApiKey();
+                              return Values{
+                                  {"api_key", std::string(configured ? kApiKeyPlaceholder : "")}};
+                          },
+                      .save = SaveTavilyKey});
+    groups.push_back({.id = "firecrawl",
+                      .title = "Firecrawl",
+                      .fields = {{.id = "api_key",
+                                  .label = "Firecrawl API Key",
+                                  .help = "Enter a key to enable Firecrawl search. Clear the key "
+                                          "to disable it.",
+                                  .max_length = McpTools::kFirecrawlApiKeyMaxLength,
+                                  .clearable = true}},
+                      .translations = kFirecrawlTranslations,
+                      .load =
+                          [] {
+                              const bool configured = McpTools::HasFirecrawlApiKey();
+                              return Values{
+                                  {"api_key", std::string(configured ? kApiKeyPlaceholder : "")}};
+                          },
+                      .save = SaveFirecrawlKey});
+    groups.push_back({.id = "searchapi",
+                      .title = "SearchApi",
+                      .fields = {{.id = "api_key",
+                                  .label = "SearchApi API Key",
+                                  .help = "Enter a key to enable SearchApi Google search. Clear "
+                                          "the key to disable it.",
+                                  .max_length = McpTools::kSearchApiApiKeyMaxLength,
+                                  .clearable = true}},
+                      .translations = kSearchApiTranslations,
+                      .load =
+                          [] {
+                              const bool configured = McpTools::HasSearchApiApiKey();
+                              return Values{
+                                  {"api_key", std::string(configured ? kApiKeyPlaceholder : "")}};
+                          },
+                      .save = SaveSearchApiKey});
+    return groups;
 }
