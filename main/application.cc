@@ -87,6 +87,10 @@ Application::~Application() {
         esp_timer_stop(audio_testing_timer_handle_);
         esp_timer_delete(audio_testing_timer_handle_);
     }
+    if (playback_drain_retry_timer_ != nullptr) {
+        esp_timer_stop(playback_drain_retry_timer_);
+        esp_timer_delete(playback_drain_retry_timer_);
+    }
     vEventGroupDelete(event_group_);
 }
 
@@ -953,8 +957,11 @@ void Application::HandlePlaybackDrainedEvent() {
         // MAIN_EVENT_PLAYBACK_DRAINED fires when the software queues empty and
         // the final codec write returns, but the last samples can still be in
         // the TX DMA (I2S boards). Re-check shortly so the recording cannot
-        // capture the tail of the cue.
-        esp_timer_start_once(playback_drain_retry_timer_, 20 * 1000);
+        // capture the tail of the cue. A new playback raises the event again
+        // on its own, so only poll while the output path is idle.
+        if (audio_service_.IsPlaybackIdle()) {
+            esp_timer_start_once(playback_drain_retry_timer_, 20 * 1000);
+        }
         return;
     }
     if (audio_service_.IsPlaybackIdle()) {

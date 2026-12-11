@@ -56,6 +56,7 @@ class AudioTestingDeferTests(unittest.TestCase):
         return self.PRELUDE + methods + self.SCENARIOS
 
     PRELUDE = r'''
+#include <atomic>
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -141,7 +142,7 @@ public:
     NotifyPlayerStub notify_player_;
     esp_timer_handle_t* audio_testing_timer_handle_ = nullptr;
     esp_timer_handle_t* playback_drain_retry_timer_ = nullptr;
-    uint32_t audio_testing_session_ = 0;
+    std::atomic<uint32_t> audio_testing_session_{0};
     int64_t audio_testing_start_ms_ = 0;
     bool pending_audio_testing_start_ = false;
     bool pending_audio_testing_cue_ = false;
