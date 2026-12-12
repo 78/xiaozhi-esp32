@@ -218,8 +218,14 @@ NoAudioCodecSimplex::NoAudioCodecSimplex(int input_sample_rate, int output_sampl
     ESP_LOGI(TAG, "Simplex channels created");
 }
 
-void NoAudioCodec::OnTxBufferSent() {
-    tx_buffers_sent_.fetch_add(1, std::memory_order_relaxed);
+void IRAM_ATTR NoAudioCodec::OnTxBufferSent() {
+    // This ISR is the only writer, so load+store is equivalent to an atomic
+    // increment. fetch_add() must NOT be used here: it compiles into a
+    // __atomic_fetch_add_4() call that lives in flash, which breaks the IRAM
+    // path when CONFIG_I2S_ISR_IRAM_SAFE runs the callback with the flash
+    // cache disabled (verified in the disassembly).
+    uint32_t sent = tx_buffers_sent_.load(std::memory_order_relaxed);
+    tx_buffers_sent_.store(sent + 1, std::memory_order_relaxed);
 }
 
 // ISR context: must stay lock-free and IRAM-safe (CONFIG_I2S_ISR_IRAM_SAFE).
@@ -238,7 +244,9 @@ void NoAudioCodec::InitTxDmaTracking(const i2s_chan_config_t& cfg) {
 void NoAudioCodec::RecordTxWrite() {
     // The target is re-recorded per write, so on_sent ticks for the idle
     // silence the DMA keeps transmitting cannot drift it ahead of playback.
-    tx_target_buffers_ = tx_buffers_sent_.load(std::memory_order_relaxed) + tx_dma_desc_num_;
+    tx_target_buffers_.store(
+        tx_buffers_sent_.load(std::memory_order_relaxed) + tx_dma_desc_num_,
+        std::memory_order_relaxed);
 }
 
 bool NoAudioCodec::IsOutputDrained() const {
@@ -249,7 +257,9 @@ bool NoAudioCodec::IsOutputDrained() const {
     }
     // Wrap-safe: drained once every DMA buffer queued by the last Write has
     // physically left the codec.
-    return static_cast<int32_t>(tx_buffers_sent_.load(std::memory_order_relaxed) - tx_target_buffers_) >= 0;
+    return static_cast<int32_t>(
+               tx_buffers_sent_.load(std::memory_order_relaxed) -
+               tx_target_buffers_.load(std::memory_order_relaxed)) >= 0;
 }
 
 int NoAudioCodec::Write(const int16_t* data, int samples) {
@@ -317,7 +327,8 @@ void NoAudioCodec::EnableOutput(bool enable) {
         // Disabling stops the hardware and drops pending TX DMA: nothing is
         // left playing, so the drained target follows the sent counter.
         ESP_ERROR_CHECK(i2s_channel_disable(tx_handle_));
-        tx_target_buffers_ = tx_buffers_sent_.load(std::memory_order_relaxed);
+        tx_target_buffers_.store(
+            tx_buffers_sent_.load(std::memory_order_relaxed), std::memory_order_relaxed);
     }
     AudioCodec::EnableOutput(enable);
 }

@@ -32,10 +32,12 @@ PRELUDE = r'''
 #include <cassert>
 #include <cstdint>
 
+#define IRAM_ATTR
+
 class NoAudioCodec {
 public:
     std::atomic<uint32_t> tx_buffers_sent_{0};
-    uint32_t tx_target_buffers_ = 0;
+    std::atomic<uint32_t> tx_target_buffers_{0};
     uint32_t tx_dma_desc_num_ = 0;
 
     void OnTxBufferSent();
@@ -111,7 +113,7 @@ class TxDrainAccountingTests(unittest.TestCase):
         methods = "\n".join(
             definition(codec, signature)
             for signature in (
-                "void NoAudioCodec::OnTxBufferSent()",
+                "void IRAM_ATTR NoAudioCodec::OnTxBufferSent()",
                 "void NoAudioCodec::RecordTxWrite()",
                 "bool NoAudioCodec::IsOutputDrained() const",
             )
