@@ -13,7 +13,6 @@
 #include <esp_lcd_nv3023.h>
 #include <esp_lcd_panel_vendor.h>
 #include <esp_log.h>
-#include <wifi_station.h>
 
 #include <algorithm>
 
@@ -97,16 +96,23 @@ private:
     void InitializeButtons() {
         boot_button_.OnClick([this]() {
             auto& app = Application::GetInstance();
-            if (app.GetDeviceState() == kDeviceStateStarting && !WifiStation::GetInstance().IsConnected()) {
-                ResetWifiConfiguration();
+            if (app.GetDeviceState() == kDeviceStateStarting) {
+                EnterWifiConfigMode();
+                return;
             }
         });
         boot_button_.OnPressDown([this]() {
             power_save_timer_->WakeUp();
-            Application::GetInstance().StartListening();
+            auto& app = Application::GetInstance();
+            if (app.GetDeviceState() != kDeviceStateStarting) {
+                app.StartListening();
+            }
         });
         boot_button_.OnPressUp([this]() {
-            Application::GetInstance().StopListening();
+            auto& app = Application::GetInstance();
+            if (app.GetDeviceState() != kDeviceStateStarting) {
+                app.StopListening();
+            }
         });
 
         volume_up_button_.OnClick([this]() {
@@ -230,11 +236,11 @@ public:
         return true;
     }
 
-    void SetPowerSaveMode(bool enabled) override {
-        if (!enabled) {
+    void SetPowerSaveLevel(PowerSaveLevel level) override {
+        if (level != PowerSaveLevel::LOW_POWER) {
             power_save_timer_->WakeUp();
         }
-        WifiBoard::SetPowerSaveMode(enabled);
+        WifiBoard::SetPowerSaveLevel(level);
     }
 };
 

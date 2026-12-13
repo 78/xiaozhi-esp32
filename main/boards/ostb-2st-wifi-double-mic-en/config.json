@@ -1,4 +1,5 @@
 {
+    "type": "ostb-2st-wifi-double-mic-en",
     "target": "esp32s3",
     "builds": [
         {

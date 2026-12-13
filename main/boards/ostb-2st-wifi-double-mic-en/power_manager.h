@@ -25,8 +25,8 @@ public:
     explicit PowerManager(gpio_num_t charge_detect_gpio = OSTB_CHARGE_DETECT_GPIO)
         : charge_detect_gpio_(charge_detect_gpio) {
         ConfigureChargeDetect();
-        CreateBatteryTimer();
         ConfigureBatteryAdc();
+        CreateBatteryTimer();
     }
 
     ~PowerManager() {
@@ -157,7 +157,7 @@ private:
             }
         }
 
-        ESP_LOGI(kTag, "ADC value: %d average: %lu level: %u",
+        ESP_LOGD(kTag, "ADC value: %d average: %lu level: %u",
                  raw_adc, static_cast<unsigned long>(average), battery_level_);
     }
 
