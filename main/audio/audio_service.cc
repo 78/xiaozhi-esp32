@@ -84,7 +84,18 @@ void AudioService::Initialize(AudioCodec* codec) {
 #else
     audio_engine_ = std::make_unique<LiteAudioEngine>();
 #endif
+#if CONFIG_USE_OIDO_LOCAL_TRANSCRIPT
+    oido_transcriber_ = std::make_unique<OidoTranscriber>();
+    if (!oido_transcriber_->Initialize()) {
+        oido_transcriber_.reset();
+    }
+#endif
     audio_engine_->OnOutput([this](std::vector<int16_t>&& data) {
+#if CONFIG_USE_OIDO_LOCAL_TRANSCRIPT
+        if (oido_transcriber_) {
+            oido_transcriber_->Feed(data);
+        }
+#endif
         PushTaskToEncodeQueue(kAudioTaskTypeEncodeToSendQueue, std::move(data));
     });
     audio_engine_->OnVadStateChange([this](bool speaking) {
@@ -730,11 +741,21 @@ void AudioService::EnableVoiceProcessing(bool enable) {
             }
         }
         audio_engine_->EnableVoiceProcessing(true);
+#if CONFIG_USE_OIDO_LOCAL_TRANSCRIPT
+        if (oido_transcriber_) {
+            oido_transcriber_->Start();
+        }
+#endif
         xEventGroupSetBits(event_group_, AS_EVENT_AUDIO_PROCESSOR_RUNNING);
     } else {
         if (audio_engine_initialized_) {
             audio_engine_->EnableVoiceProcessing(false);
         }
+#if CONFIG_USE_OIDO_LOCAL_TRANSCRIPT
+        if (oido_transcriber_) {
+            oido_transcriber_->Stop();
+        }
+#endif
         xEventGroupClearBits(event_group_, AS_EVENT_AUDIO_PROCESSOR_RUNNING);
     }
 }
@@ -767,7 +788,14 @@ void AudioService::EnableDeviceAec(bool enable) {
     }
 }
 
-void AudioService::SetCallbacks(AudioServiceCallbacks& callbacks) { callbacks_ = callbacks; }
+void AudioService::SetCallbacks(AudioServiceCallbacks& callbacks) {
+    callbacks_ = callbacks;
+#if CONFIG_USE_OIDO_LOCAL_TRANSCRIPT
+    if (oido_transcriber_) {
+        oido_transcriber_->OnTranscript(callbacks_.on_local_transcript);
+    }
+#endif
+}
 
 void AudioService::PlaySound(const std::string_view& ogg) {
     if (!codec_->output_enabled()) {
