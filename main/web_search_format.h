@@ -248,4 +248,18 @@ inline std::expected<std::string, std::string> FormatFirecrawlSearchResults(
     return result;
 }
 
+// Parse a SpecStream /v1/web-search response and format its sources.
+inline std::expected<std::string, std::string> FormatSpecStreamSearchResults(
+    const std::string& response_json, const std::string& query) {
+    cJSON* resp_json = cJSON_Parse(response_json.c_str());
+    if (!resp_json) {
+        return std::unexpected("Failed to parse SpecStream response");
+    }
+    cJSON* data = cJSON_GetObjectItem(resp_json, "data");
+    auto result =
+        FormatSearchResultItems(nullptr, cJSON_GetObjectItem(data, "sources"), "snippet", query);
+    cJSON_Delete(resp_json);
+    return result;
+}
+
 #endif  // WEB_SEARCH_FORMAT_H_
