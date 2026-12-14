@@ -198,8 +198,10 @@ void CustomWakeWord::FeedSamples(const int16_t* data, size_t samples, bool mono)
 #endif
 
         esp_mn_state_t mn_state = multinet_->detect(multinet_model_data_, input_buffer_.data());
-        
+        diag_chunks_.fetch_add(1, std::memory_order_relaxed);
+
         if (mn_state == ESP_MN_STATE_DETECTED) {
+            diag_detections_.fetch_add(1, std::memory_order_relaxed);
             esp_mn_results_t *mn_result = multinet_->get_results(multinet_model_data_);
             for (int i = 0; i < mn_result->num && running_; i++) {
                 ESP_LOGI(TAG, "Custom wake word detected: command_id=%d, string=%s, prob=%f", 
@@ -217,6 +219,7 @@ void CustomWakeWord::FeedSamples(const int16_t* data, size_t samples, bool mono)
             }
             multinet_->clean(multinet_model_data_);
         } else if (mn_state == ESP_MN_STATE_TIMEOUT) {
+            diag_timeouts_.fetch_add(1, std::memory_order_relaxed);
             ESP_LOGD(TAG, "Command word detection timeout, cleaning state");
             multinet_->clean(multinet_model_data_);
         }
@@ -226,6 +229,12 @@ void CustomWakeWord::FeedSamples(const int16_t* data, size_t samples, bool mono)
         }
         input_buffer_.erase(input_buffer_.begin(), input_buffer_.begin() + chunksize);
     }
+}
+
+void CustomWakeWord::TakeDiagnostics(uint32_t& chunks, uint32_t& detections, uint32_t& timeouts) {
+    chunks = diag_chunks_.exchange(0);
+    detections = diag_detections_.exchange(0);
+    timeouts = diag_timeouts_.exchange(0);
 }
 
 size_t CustomWakeWord::GetFeedSize() {

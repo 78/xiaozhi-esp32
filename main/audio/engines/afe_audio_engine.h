@@ -16,6 +16,7 @@
 #include <freertos/task.h>
 
 #include "audio_engine.h"
+#include "pcm_level_meter.h"
 #include "wake_words/wake_word_audio_cache.h"
 
 class CustomWakeWord;
@@ -82,6 +83,13 @@ private:
     std::atomic<uint32_t> control_generation_{0};
     WakeDetector wake_detector_ = WakeDetector::kNone;
 
+    // MultiNet wake-word diagnostics (see AFE_WAKE_DIAGNOSTICS).
+    bool wake_diagnostics_ = false;
+    PcmLevelMeter diag_raw_;        // written by Feed(), read by ProcessingTask
+    PcmLevelMeter diag_processed_;  // ProcessingTask only
+    uint32_t diag_fed_samples_ = 0;
+    int64_t diag_last_report_us_ = 0;
+
     std::unique_ptr<CustomWakeWord> custom_wake_word_;
     std::vector<std::string> wake_words_;
     std::string last_detected_wake_word_;
@@ -108,6 +116,7 @@ private:
     void ApplyPendingReset();
     void OutputRawAudio(const std::vector<int16_t>& data);
     void HandleWakeWordResult(const afe_fetch_result_t* result);
+    void ReportWakeDiagnostics();
     void HandleVoiceResult(const afe_fetch_result_t* result);
 };
 

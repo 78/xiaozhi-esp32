@@ -1,0 +1,10 @@
+{
+    "type": "mindbuddy-esp32-s3",
+    "target": "esp32s3",
+    "builds": [
+        {
+            "name": "mindbuddy-esp32-s3",
+            "sdkconfig_append": []
+        }
+    ]
+}

@@ -1,6 +1,7 @@
 #include "afe_audio_engine.h"
 
 #include <cassert>
+#include <cmath>
 #include <cstring>
 #include <string_view>
 #include <vector>
@@ -14,6 +15,34 @@
 #include "wake_words/custom_wake_word.h"
 
 #define TAG "AfeAudioEngine"
+
+// MindBuddy (INMP441, no echo reference): its capture has a high steady noise
+// floor that kept VAD at SPEECH and blocked WakeNet. Espressif WebRTC noise
+// suppression (no NSNet model needed) runs before VAD and WakeNet in the AFE
+// pipeline and made "Hi, ESP" detection work on this board. Other boards keep
+// the upstream setting (NS off).
+#if defined(CONFIG_BOARD_TYPE_MINDBUDDY_ESP32_S3)
+#define AFE_USE_WEBRTC_NS 1
+#else
+#define AFE_USE_WEBRTC_NS 0
+#endif
+
+// MindBuddy MultiNet ("Hey Mindy") diagnostics: every ~2 s, log the raw mic
+// level, the level of the exact buffer passed to MultiNet, and MultiNet's
+// chunk/detection/timeout counts. Only active when MultiNet is the detector.
+#if defined(CONFIG_BOARD_TYPE_MINDBUDDY_ESP32_S3)
+#define AFE_WAKE_DIAGNOSTICS 1
+#else
+#define AFE_WAKE_DIAGNOSTICS 0
+#endif
+
+namespace {
+constexpr int64_t kWakeDiagIntervalUs = 2000000;
+
+int LevelDbfs(uint32_t rms) {
+    return rms == 0 ? -99 : static_cast<int>(std::lround(20.0 * std::log10(rms / 32768.0)));
+}
+}  // namespace
 
 #if CONFIG_USE_AUDIO_PROCESSOR
 static constexpr bool kUseAfeForVoiceProcessing = true;
@@ -133,7 +162,19 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     afe_config->aec_init = codec_->input_reference();
     afe_config->aec_mode = AEC_MODE_FD_LOW_COST;
     afe_config->aec_nlp_level = AEC_NLP_LEVEL_VERYAGGR;
-    afe_config->ns_init = false;
+    // See AFE_USE_WEBRTC_NS above. MultiNet consumes the AFE output directly,
+    // and ESP-SR warns that NS reduces recognition accuracy, so the custom
+    // MultiNet wake word gets no NS; WakeNet ("Hi, ESP") keeps it.
+    const bool use_webrtc_ns = AFE_USE_WEBRTC_NS && wake_detector_ != WakeDetector::kMultiNet;
+    afe_config->ns_init = use_webrtc_ns;
+    if (use_webrtc_ns) {
+        afe_config->afe_ns_mode = AFE_NS_MODE_WEBRTC;
+        ESP_LOGI(TAG, "WebRTC noise suppression enabled (ns_model_name=%s)",
+                 afe_config->ns_model_name != nullptr ? afe_config->ns_model_name : "null");
+    } else if (AFE_USE_WEBRTC_NS) {
+        ESP_LOGI(TAG, "WebRTC noise suppression off for the MultiNet wake word");
+    }
+    wake_diagnostics_ = AFE_WAKE_DIAGNOSTICS && wake_detector_ == WakeDetector::kMultiNet;
     afe_config->vad_init = kUseAfeForVoiceProcessing;
     afe_config->vad_mode = VAD_MODE_0;
     afe_config->vad_min_noise_ms = 100;
@@ -246,8 +287,9 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     const char* detector = wake_detector_ == WakeDetector::kWakeNet
                                ? "WakeNet"
                                : (wake_detector_ == WakeDetector::kMultiNet ? "MultiNet" : "none");
-    ESP_LOGI(TAG, "Initialized FD AFE, detector: %s, NS: off, feed: %d, fetch: %d", detector,
-             afe_iface_->get_feed_chunksize(afe_data_), afe_iface_->get_fetch_chunksize(afe_data_));
+    ESP_LOGI(TAG, "Initialized FD AFE, detector: %s, NS: %s, feed: %d, fetch: %d", detector,
+             use_webrtc_ns ? "WebRTC" : "off", afe_iface_->get_feed_chunksize(afe_data_),
+             afe_iface_->get_fetch_chunksize(afe_data_));
     ESP_LOGI(TAG, "After AFE create: free=%u min=%u largest=%u",
              heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
@@ -262,6 +304,11 @@ void AfeAudioEngine::Feed(std::vector<int16_t>&& data) {
     }
     if (afe_data_ == nullptr || (bits & kAfeActive) == 0) {
         return;
+    }
+
+    if (wake_diagnostics_ && (bits & kWakeWordEnabled)) {
+        // Raw mic level (channel 0) before the AFE and its noise suppression.
+        diag_raw_.Add(data.data(), data.size(), codec_->input_channels());
     }
 
     std::lock_guard<std::mutex> lock(input_buffer_mutex_);
@@ -453,7 +500,15 @@ void AfeAudioEngine::ProcessingTask() {
 
 void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result) {
     if (wake_detector_ == WakeDetector::kMultiNet) {
-        custom_wake_word_->FeedMono(result->data, result->data_size / sizeof(int16_t));
+        const size_t samples = result->data_size / sizeof(int16_t);
+        if (wake_diagnostics_) {
+            diag_processed_.Add(result->data, samples, 1);
+            diag_fed_samples_ += samples;
+        }
+        custom_wake_word_->FeedMono(result->data, samples);
+        if (wake_diagnostics_) {
+            ReportWakeDiagnostics();
+        }
         return;
     }
 
@@ -478,6 +533,44 @@ void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result) {
     if (wake_word_detected_callback_) {
         wake_word_detected_callback_(last_detected_wake_word_);
     }
+}
+
+// Runs on ProcessingTask only (the task that feeds MultiNet).
+void AfeAudioEngine::ReportWakeDiagnostics() {
+    const int64_t now = esp_timer_get_time();
+    if (diag_last_report_us_ == 0) {
+        diag_last_report_us_ = now;
+        return;
+    }
+    const int64_t elapsed = now - diag_last_report_us_;
+    if (elapsed < kWakeDiagIntervalUs) {
+        return;
+    }
+    diag_last_report_us_ = now;
+    const PcmLevelMeter::Snapshot raw = diag_raw_.Take();
+    const PcmLevelMeter::Snapshot processed = diag_processed_.Take();
+    uint32_t chunks = 0;
+    uint32_t detections = 0;
+    uint32_t timeouts = 0;
+    custom_wake_word_->TakeDiagnostics(chunks, detections, timeouts);
+    const uint32_t fed = diag_fed_samples_;
+    diag_fed_samples_ = 0;
+    // dc = average signed sample (offset), ac = RMS without the offset,
+    // dc% = share of the signal power that is constant offset.
+    ESP_LOGI(TAG,
+             "MultiNet diag %ldms: raw rms=%lu (%d dBFS) peak=%lu dc=%ld ac=%lu min=%ld max=%ld "
+             "dc%%=%lu | fed rms=%lu (%d dBFS) peak=%lu dc=%ld ac=%lu min=%ld max=%ld dc%%=%lu | "
+             "fed=%lu samples, chunks=%lu, detections=%lu, timeouts=%lu",
+             static_cast<long>(elapsed / 1000), static_cast<unsigned long>(raw.rms),
+             LevelDbfs(raw.rms), static_cast<unsigned long>(raw.peak), static_cast<long>(raw.dc),
+             static_cast<unsigned long>(raw.ac_rms), static_cast<long>(raw.min),
+             static_cast<long>(raw.max), static_cast<unsigned long>(raw.dc_percent),
+             static_cast<unsigned long>(processed.rms), LevelDbfs(processed.rms),
+             static_cast<unsigned long>(processed.peak), static_cast<long>(processed.dc),
+             static_cast<unsigned long>(processed.ac_rms), static_cast<long>(processed.min),
+             static_cast<long>(processed.max), static_cast<unsigned long>(processed.dc_percent),
+             static_cast<unsigned long>(fed), static_cast<unsigned long>(chunks),
+             static_cast<unsigned long>(detections), static_cast<unsigned long>(timeouts));
 }
 
 void AfeAudioEngine::HandleVoiceResult(const afe_fetch_result_t* result) {
