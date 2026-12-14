@@ -7,11 +7,11 @@ static const char TAG[] = "Es8389AudioCodec";
 Es8389AudioCodec::Es8389AudioCodec(void* i2c_master_handle, i2c_port_t i2c_port, int input_sample_rate, int output_sample_rate,
     gpio_num_t mclk, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din,
     gpio_num_t pa_pin, uint8_t es8389_addr, bool use_mclk, int input_channels, int output_channels,
-    bool input_reference, float input_gain, float reference_gain) {
+    bool input_reference, float input_gain) {
     duplex_ = true; // 是否双工
     input_reference_ = input_reference; // 是否使用参考输入，实现回声消除
     input_channels_ = input_channels; // 输入通道数
-    if(input_reference_) {
+    if(input_reference_) { // the reference in the right capture channel comes from the ES8389's internal DAC loopback
         input_channels_ += 1;
     }
     assert(input_channels_ <= 2); 
@@ -19,7 +19,6 @@ Es8389AudioCodec::Es8389AudioCodec(void* i2c_master_handle, i2c_port_t i2c_port,
     input_sample_rate_ = input_sample_rate;
     output_sample_rate_ = output_sample_rate;
     input_gain_ = input_gain;
-    reference_gain_ = reference_gain;
     pa_pin_ = pa_pin;
     CreateDuplexChannels(mclk, bclk, ws, dout, din);
 
@@ -167,9 +166,6 @@ void Es8389AudioCodec::EnableInput(bool enable) {
         }
         ESP_ERROR_CHECK(esp_codec_dev_open(input_dev_, &fs));
         ESP_ERROR_CHECK(esp_codec_dev_set_in_gain(input_dev_, input_gain_));
-        if(input_reference_) {
-            ESP_ERROR_CHECK(esp_codec_dev_set_in_channel_gain(input_dev_, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(1), reference_gain_));
-        }
     } else {
         ESP_ERROR_CHECK(esp_codec_dev_close(input_dev_));
     }
