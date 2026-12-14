@@ -15,6 +15,12 @@ public:
     void SetEnabled(bool enabled);
     void OnEnterSleepMode(std::function<void()> callback);
     void OnExitSleepMode(std::function<void()> callback);
+    // Clock stage (between dim and shutdown): shown after seconds_to_clock_,
+    // which is configured through the "clock_min" setting; unset disables the
+    // stage. Without callbacks the stage drives Display::SetClockMode directly,
+    // so boards get the feature without per-board edits.
+    void OnEnterClockMode(std::function<void()> callback);
+    void OnExitClockMode(std::function<void()> callback);
     // Called at most once per idle cycle, on the esp_timer task. WakeUp(), a
     // disabled-to-enabled transition, or activity resetting the countdown before
     // sleep mode rearms the request. A callback that declines a request must own
@@ -27,6 +33,8 @@ private:
     void PowerSaveCheck();
     void ApplySettings();
     void ExitSleepMode();
+    void EnterClockMode();
+    void ExitClockMode();
 
     esp_timer_handle_t power_save_timer_ = nullptr;
     bool enabled_ = false;
@@ -39,8 +47,12 @@ private:
     int default_seconds_to_shutdown_;
     int seconds_to_sleep_;
     int seconds_to_shutdown_;
+    int seconds_to_clock_ = -1;
+    bool in_clock_mode_ = false;
 
     std::function<void()> on_enter_sleep_mode_;
     std::function<void()> on_exit_sleep_mode_;
     std::function<void()> on_shutdown_request_;
+    std::function<void()> on_enter_clock_mode_;
+    std::function<void()> on_exit_clock_mode_;
 };

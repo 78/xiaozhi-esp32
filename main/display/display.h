@@ -56,6 +56,9 @@ public:
     virtual Theme* GetTheme() { return current_theme_; }
     virtual void UpdateStatusBar(bool update_all = false);
     virtual void SetPowerSaveMode(bool on);
+    // Full-screen clock stage of the power save sequence (PowerSaveTimer).
+    // Default: no-op, boards/displays without a clock keep their behavior.
+    virtual void SetClockMode(bool on) {}
     virtual bool AddTextGlyphs(const std::vector<TextGlyph>& glyphs, uint8_t bpp) { return false; }
     virtual void ClearTextGlyphs() {}
     virtual void SetEmojiCollection(std::shared_ptr<EmojiCollection>) {}
