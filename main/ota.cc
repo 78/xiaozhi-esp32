@@ -259,13 +259,17 @@ NetworkResult<> Ota::CheckVersion() {
         cJSON *timezone_offset = cJSON_GetObjectItem(server_time, "timezone_offset");
         
         if (cJSON_IsNumber(timestamp)) {
-            // 设置系统时间
+            // Set system time. `timestamp` is epoch milliseconds in UTC, which is also what SNTP
+            // yields, so both sources share one basis. Keep the clock in UTC; the local timezone
+            // is applied only when formatting, via TZ.
             struct timeval tv;
             double ts = timestamp->valuedouble;
-            
-            // 如果有时区偏移，计算本地时间
+
+            // `timezone_offset` is informational only. Adding it here would double-count the
+            // offset that the server already baked into `timestamp`.
             if (cJSON_IsNumber(timezone_offset)) {
-                ts += (timezone_offset->valueint * 60 * 1000); // 转换分钟为毫秒
+                ESP_LOGI(TAG, "Server timezone offset: %d minutes",
+                         timezone_offset->valueint);
             }
             
             tv.tv_sec = (time_t)(ts / 1000);  // 转换毫秒为秒
