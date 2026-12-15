@@ -33,6 +33,21 @@ config CUSTOM_ASSETS_FILE
         The custom assets file to flash.
         It can be a local file relative to the project directory or a remote url.
 
+config XZ_PREFER_WEBSOCKET
+    bool "Prefer WebSocket (TCP) transport over MQTT/UDP"
+    default n
+    help
+      When enabled, the device chooses the WebSocket protocol when available.
+      Audio is carried over reliable TCP, which avoids missing audio on weak networks.
+      The tradeoff is head-of-line blocking (a short wait instead of dropped words).
+
+config XZ_DECODE_QUEUE_MS
+    int "Opus decode (jitter) buffer length in milliseconds"
+    default 1200
+    range 600 4800
+    help
+      Larger values absorb more network jitter at the cost of slightly higher latency.
+
 choice
     prompt "Default Language"
     default LANGUAGE_EN_US
