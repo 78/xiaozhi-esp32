@@ -18,6 +18,9 @@
 #include <wifi_manager.h>
 #include <wifi_station.h>
 #include <ssid_manager.h>
+#if CONFIG_XZ_WIFI_ROAMING
+#include "wifi_roaming.h"
+#endif
 #ifdef CONFIG_USE_ESP_BLUFI_WIFI_PROVISIONING
 #include "blufi.h"
 #endif
@@ -68,6 +71,11 @@ void WifiBoard::StartNetwork() {
         config.station_hostname = hostname;
     }
     wifi_manager.Initialize(config);
+
+#if CONFIG_XZ_WIFI_ROAMING
+    // Initialize() 已创建默认事件循环并初始化 WiFi 驱动，此时启动漫游安全。
+    WifiRoaming::Instance().Start();
+#endif
 
     // Set unified event callback - forward to NetworkEvent with SSID data
     wifi_manager.SetEventCallback([this](WifiEvent event, const std::string& data) {
