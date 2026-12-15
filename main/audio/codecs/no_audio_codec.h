@@ -5,12 +5,27 @@
 
 #include <driver/gpio.h>
 #include <driver/i2s_pdm.h>
+#include <atomic>
 #include <mutex>
 
 class NoAudioCodec : public AudioCodec {
 protected:
     std::mutex data_if_mutex_;
+    // Lock-free ISR counter: TX DMA buffers that physically left the codec.
+    // on_sent runs in ISR context, so it must stay a plain atomic<uint32_t>.
+    std::atomic<uint32_t> tx_buffers_sent_{0};
+    uint32_t tx_target_buffers_ = 0;  // buffers that must leave before drained
+    uint32_t tx_dma_desc_num_ = 0;    // 0 = tracking not initialized (drained)
 
+    void InitTxDmaTracking(const i2s_chan_config_t& cfg);
+    void OnTxBufferSent();
+    void RecordTxWrite();
+    bool IsOutputDrained() const override;
+
+private:
+    // IRAM_ATTR: runs in ISR context when a TX DMA buffer has physically left
+    // the codec.
+    static bool IRAM_ATTR TxSentCallback(i2s_chan_handle_t, i2s_event_data_t*, void* user);
     virtual int Write(const int16_t* data, int samples) override;
     virtual int Read(int16_t* dest, int samples) override;
     virtual void EnableInput(bool enable) override;
