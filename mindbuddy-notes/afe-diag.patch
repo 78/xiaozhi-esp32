@@ -1,0 +1,134 @@
+diff --git a/main/audio/engines/afe_audio_engine.cc b/main/audio/engines/afe_audio_engine.cc
+index e245876..7fd1fbb 100644
+--- a/main/audio/engines/afe_audio_engine.cc
++++ b/main/audio/engines/afe_audio_engine.cc
+@@ -15,6 +15,29 @@
+ 
+ #define TAG "AfeAudioEngine"
+ 
++// ---- TEMPORARY MindBuddy AFE diagnostics (MindBuddy board only) ----
++// Logs AFE feed/fetch counters, VAD transitions (from every fetch, even in idle)
++// and WakeNet results. No audio is altered. Remove once the mic is verified.
++#if defined(CONFIG_BOARD_TYPE_MINDBUDDY_ESP32_S3)
++#define AFE_DIAG 1
++#include <atomic>
++#include "application.h"
++#include "device_state_machine.h"
++namespace {
++constexpr int64_t kAfeDiagSummaryUs = 5000000;     // summary every 5 s
++constexpr int64_t kAfeDiagVadMinGapUs = 250000;    // max ~4 VAD logs per second
++std::atomic<uint32_t> g_diag_feed_calls{0};
++std::atomic<uint32_t> g_diag_feed_inactive{0};
++std::atomic<uint32_t> g_diag_feed_chunks{0};
++int64_t g_diag_feed_window_us = 0;
++const char* DiagStateName() {
++    return DeviceStateMachine::GetStateName(Application::GetInstance().GetDeviceState());
++}
++}  // namespace
++#else
++#define AFE_DIAG 0
++#endif
++
+ #if CONFIG_USE_AUDIO_PROCESSOR
+ static constexpr bool kUseAfeForVoiceProcessing = true;
+ #else
+@@ -257,6 +280,28 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
+ 
+ void AfeAudioEngine::Feed(std::vector<int16_t>&& data) {
+     EventBits_t bits = xEventGroupGetBits(event_group_);
++#if AFE_DIAG
++    g_diag_feed_calls++;
++    if (afe_data_ == nullptr || (bits & kAfeActive) == 0) {
++        g_diag_feed_inactive++;
++    }
++    {
++        const int64_t now = esp_timer_get_time();
++        if (g_diag_feed_window_us == 0) {
++            g_diag_feed_window_us = now;
++        } else if (now - g_diag_feed_window_us >= kAfeDiagSummaryUs) {
++            g_diag_feed_window_us = now;
++            ESP_LOGI("AfeDiag",
++                     "FEED calls=%lu fed_chunks=%lu dropped_inactive=%lu wake_en=%d vp_en=%d "
++                     "afe_active=%d state=%s",
++                     (unsigned long)g_diag_feed_calls.exchange(0),
++                     (unsigned long)g_diag_feed_chunks.exchange(0),
++                     (unsigned long)g_diag_feed_inactive.exchange(0),
++                     (bits & kWakeWordEnabled) ? 1 : 0, (bits & kVoiceProcessingEnabled) ? 1 : 0,
++                     (bits & kAfeActive) ? 1 : 0, DiagStateName());
++        }
++    }
++#endif
+     if ((bits & kVoiceProcessingEnabled) && !kUseAfeForVoiceProcessing) {
+         OutputRawAudio(data);
+     }
+@@ -272,6 +317,9 @@ void AfeAudioEngine::Feed(std::vector<int16_t>&& data) {
+     size_t chunk_size = afe_iface_->get_feed_chunksize(afe_data_) * codec_->input_channels();
+     while (input_buffer_.size() >= chunk_size) {
+         afe_iface_->feed(afe_data_, input_buffer_.data());
++#if AFE_DIAG
++        g_diag_feed_chunks++;
++#endif
+         input_buffer_.erase(input_buffer_.begin(), input_buffer_.begin() + chunk_size);
+     }
+ }
+@@ -442,6 +490,60 @@ void AfeAudioEngine::ProcessingTask() {
+         }
+ 
+         EventBits_t bits = xEventGroupGetBits(event_group_);
++#if AFE_DIAG
++        {
++            static int64_t window_us = 0;
++            static int64_t last_vad_log_us = 0;
++            static uint32_t fetches = 0, speech_frames = 0, vad_changes = 0, suppressed = 0;
++            static int vol_min = 1000, vol_max = -1000, ring_free_min = 100;
++            static int last_vad = -1;
++            const int64_t now = esp_timer_get_time();
++            const int vol = static_cast<int>(result->data_volume);
++            const int ring_free = static_cast<int>(result->ringbuff_free_pct * 100.0f);
++            fetches++;
++            speech_frames += (result->vad_state == VAD_SPEECH) ? 1 : 0;
++            vol_min = vol < vol_min ? vol : vol_min;
++            vol_max = vol > vol_max ? vol : vol_max;
++            ring_free_min = ring_free < ring_free_min ? ring_free : ring_free_min;
++            const int vad = (result->vad_state == VAD_SPEECH) ? 1 : 0;
++            if (vad != last_vad) {
++                if (last_vad != -1) {
++                    vad_changes++;
++                }
++                last_vad = vad;
++                if (now - last_vad_log_us >= kAfeDiagVadMinGapUs) {
++                    last_vad_log_us = now;
++                    ESP_LOGI("AfeDiag", "VAD %s vol=%d dB state=%s wake_en=%d vp_en=%d",
++                             vad ? "SPEECH start" : "SILENCE (speech end)", vol, DiagStateName(),
++                             (bits & kWakeWordEnabled) ? 1 : 0,
++                             (bits & kVoiceProcessingEnabled) ? 1 : 0);
++                } else {
++                    suppressed++;
++                }
++            }
++            if (result->wakeup_state != WAKENET_NO_DETECT) {
++                ESP_LOGI("AfeDiag", "WAKENET state=%d model=%d word=%d vol=%d dB state=%s",
++                         (int)result->wakeup_state, result->wakenet_model_index,
++                         result->wake_word_index, vol, DiagStateName());
++            }
++            if (window_us == 0) {
++                window_us = now;
++            } else if (now - window_us >= kAfeDiagSummaryUs) {
++                ESP_LOGI("AfeDiag",
++                         "FETCH n=%lu speech_frames=%lu vad_changes=%lu (log_suppressed=%lu) "
++                         "vol=%d..%d dB ring_free_min=%d%% wake_en=%d vp_en=%d state=%s",
++                         (unsigned long)fetches, (unsigned long)speech_frames,
++                         (unsigned long)vad_changes, (unsigned long)suppressed, vol_min, vol_max,
++                         ring_free_min, (bits & kWakeWordEnabled) ? 1 : 0,
++                         (bits & kVoiceProcessingEnabled) ? 1 : 0, DiagStateName());
++                window_us = now;
++                fetches = speech_frames = vad_changes = suppressed = 0;
++                vol_min = 1000;
++                vol_max = -1000;
++                ring_free_min = 100;
++            }
++        }
++#endif
+         if (bits & kWakeWordEnabled) {
+             HandleWakeWordResult(result);
+         }

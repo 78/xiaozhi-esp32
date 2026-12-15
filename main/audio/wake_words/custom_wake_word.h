@@ -36,6 +36,9 @@ public:
     bool GetWakeWordOpus(std::vector<uint8_t>& opus);
     const std::string& GetLastDetectedWakeWord() const { return last_detected_wake_word_; }
     std::vector<std::string> GetWakeWords() const override;
+    // Diagnostics: MultiNet chunks run, detections and timeouts since the
+    // previous call (counters are reset by this call).
+    void TakeDiagnostics(uint32_t& chunks, uint32_t& detections, uint32_t& timeouts);
 
 private:
     struct Command {
@@ -59,6 +62,9 @@ private:
     AudioCodec* codec_ = nullptr;
     std::string last_detected_wake_word_;
     std::atomic<bool> running_ = false;
+    std::atomic<uint32_t> diag_chunks_{0};
+    std::atomic<uint32_t> diag_detections_{0};
+    std::atomic<uint32_t> diag_timeouts_{0};
     std::vector<int16_t> input_buffer_;
     std::mutex input_buffer_mutex_;
 

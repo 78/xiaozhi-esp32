@@ -1185,6 +1185,30 @@ class BuildOptionTests(unittest.TestCase):
         self.assertIn("CONFIG_WAKE_WORD_DISABLED=y", options)
         self.assertEqual(symbols, ["CONFIG_WAKE_WORD_DISABLED"])
 
+    def test_custom_wake_word_selects_english_multinet(self):
+        model, options, symbols = build._wake_word_sdkconfig_options(
+            "custom:Hey  Mindy",
+            "esp32s3",
+        )
+        self.assertEqual(model, "custom:hey mindy")
+        self.assertIn("CONFIG_USE_CUSTOM_WAKE_WORD=y", options)
+        self.assertIn("CONFIG_USE_AFE_WAKE_WORD=n", options)
+        self.assertIn('CONFIG_CUSTOM_WAKE_WORD="hey mindy"', options)
+        self.assertIn('CONFIG_CUSTOM_WAKE_WORD_DISPLAY="Hey Mindy"', options)
+        self.assertIn("CONFIG_SR_MN_EN_MULTINET7_QUANT=y", options)
+        self.assertFalse(any(option.startswith("CONFIG_SR_WN_") for option in options))
+        self.assertEqual(
+            symbols, ["CONFIG_USE_CUSTOM_WAKE_WORD", "CONFIG_SR_MN_EN_MULTINET7_QUANT"]
+        )
+
+    def test_invalid_custom_wake_word_is_rejected(self):
+        for value in ("custom:", 'custom:hey "mindy"', "custom:hey-mindy", "custom:1 2"):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "Invalid custom wake word"):
+                    build._wake_word_sdkconfig_options(value, "esp32s3")
+        with self.assertRaisesRegex(ValueError, "MultiNet"):
+            build._wake_word_sdkconfig_options("custom:hey mindy", "esp32c3")
+
     def test_incompatible_wake_word_model_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "WakeNet9s"):
             build._wake_word_sdkconfig_options(

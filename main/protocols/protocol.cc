@@ -13,7 +13,9 @@ void Protocol::AddClientCapabilities(cJSON* root, bool include_text_font) {
     }
     cJSON_AddBoolToObject(features, "mcp", true);
     cJSON_AddBoolToObject(features, "mcp_20260728", true);
-    cJSON_AddBoolToObject(features, "udp_probe", true);
+    // TEMPORARY MindBuddy test: don't advertise udp_probe, so a compliant server
+    // selects the legacy UDP channel (no probe deadline). Revert to true after.
+    cJSON_AddBoolToObject(features, "udp_probe", false);
 #if CONFIG_USE_SERVER_AEC
     cJSON_AddBoolToObject(features, "aec", true);
 #else

@@ -325,11 +325,53 @@ def _board_supports_wake_word(
     return assignments.get("CONFIG_SPIRAM") == "y"
 
 
+_CUSTOM_WAKE_WORD_PREFIX = "custom:"
+_CUSTOM_WAKE_WORD_PATTERN = re.compile(r"^[a-z]+(?: [a-z]+){0,5}$")
+
+
+def _custom_wake_word_sdkconfig_options(
+    wake_word: str,
+    target: str,
+) -> tuple[str, list[str], list[str]]:
+    """Map 'custom:<english phrase>' to the MultiNet custom wake word.
+
+    The phrase is recognised by the English MultiNet7 command model (no
+    training step); it is not a WakeNet model.
+    """
+    phrase = " ".join(wake_word.strip()[len(_CUSTOM_WAKE_WORD_PREFIX):].casefold().split())
+    if not _CUSTOM_WAKE_WORD_PATTERN.fullmatch(phrase):
+        raise ValueError(
+            f"Invalid custom wake word {wake_word!r}. Use 'custom:' followed by "
+            "1-6 English words, for example 'custom:hey mindy'."
+        )
+    if target not in _AFE_WAKE_WORD_TARGETS:
+        raise ValueError(
+            f"Custom MultiNet wake words need ESP32-S3, ESP32-P4 or ESP32-S31, not {target}"
+        )
+    display = " ".join(word.capitalize() for word in phrase.split())
+    options = [
+        "CONFIG_WAKE_WORD_DISABLED=n",
+        "CONFIG_USE_ESP_WAKE_WORD=n",
+        "CONFIG_USE_AFE_WAKE_WORD=n",
+        "CONFIG_USE_CUSTOM_WAKE_WORD=y",
+        f'CONFIG_CUSTOM_WAKE_WORD="{phrase}"',
+        f'CONFIG_CUSTOM_WAKE_WORD_DISPLAY="{display}"',
+        "CONFIG_SR_MN_EN_MULTINET7_QUANT=y",
+    ]
+    return (
+        f"custom:{phrase}",
+        options,
+        ["CONFIG_USE_CUSTOM_WAKE_WORD", "CONFIG_SR_MN_EN_MULTINET7_QUANT"],
+    )
+
+
 def _wake_word_sdkconfig_options(
     wake_word: str,
     target: str,
 ) -> tuple[str, list[str], list[str]]:
     """Map a wake-word model to implementation and model Kconfig options."""
+    if wake_word.strip().casefold().startswith(_CUSTOM_WAKE_WORD_PREFIX):
+        return _custom_wake_word_sdkconfig_options(wake_word, target)
     normalized = wake_word.strip().casefold().replace("-", "_")
     if normalized == "nihaoxiaozhi":
         normalized = (
@@ -1908,7 +1950,8 @@ def main(argv: Optional[list[str]] = None) -> None:
         metavar="MODEL",
         help=(
             "Wake-word model (for example wn9_jarvis_tts), "
-            "'nihaoxiaozhi', 'hiesp', or 'disabled'. Defaults to nihaoxiaozhi "
+            "'nihaoxiaozhi', 'hiesp', 'disabled', or 'custom:<english phrase>' "
+            "for a MultiNet custom wake word. Defaults to nihaoxiaozhi "
             "for zh-CN/zh-TW and hiesp otherwise; disabled on unsupported boards"
         ),
     )
