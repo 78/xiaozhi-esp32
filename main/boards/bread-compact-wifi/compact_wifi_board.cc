@@ -4,6 +4,7 @@
 #include "system_reset.h"
 #include "application.h"
 #include "button.h"
+#include "power_save_timer.h"
 #include "config.h"
 #include "mcp_server.h"
 #include "lamp_controller.h"
@@ -28,6 +29,7 @@ private:
     esp_lcd_panel_handle_t panel_ = nullptr;
     Display* display_ = nullptr;
     Button boot_button_;
+    PowerSaveTimer* power_save_timer_ = nullptr;
     Button touch_button_;
     Button volume_up_button_;
     Button volume_down_button_;
@@ -100,6 +102,22 @@ private:
         display_ = new OledDisplay(panel_io_, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
     }
 
+    void InitializePowerSaveTimer() {
+        // No board defaults: every timer stays off until the web config sets
+        // one, so existing users see no behavior change. The power-off stage
+        // can enter real deep sleep ("deep_sleep" in the web config), woken by
+        // the BOOT button only.
+        power_save_timer_ = new PowerSaveTimer(-1, -1, -1);
+        power_save_timer_->OnEnterSleepMode([this]() {
+            GetDisplay()->SetPowerSaveMode(true);
+        });
+        power_save_timer_->OnExitSleepMode([this]() {
+            GetDisplay()->SetPowerSaveMode(false);
+        });
+        power_save_timer_->SetDeepSleepOnShutdown(BOOT_BUTTON_GPIO);
+        power_save_timer_->SetEnabled(true);
+    }
+
     void InitializeButtons() {
         boot_button_.OnClick([this]() {
             auto& app = Application::GetInstance();
@@ -160,6 +178,7 @@ public:
         volume_down_button_(VOLUME_DOWN_BUTTON_GPIO) {
         InitializeDisplayI2c();
         InitializeSsd1306Display();
+        InitializePowerSaveTimer();
         InitializeButtons();
         InitializeTools();
     }
