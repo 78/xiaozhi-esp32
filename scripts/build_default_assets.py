@@ -261,11 +261,36 @@ def process_sr_models(wakenet_model_dirs, multinet_model_dirs, build_dir, assets
         return None
 
 
+def check_text_font_bitmap_format(font_file):
+    """Warn when a generated font stores compressed glyph bitmaps.
+
+    This project builds LVGL with CONFIG_LV_USE_FONT_COMPRESSED=n (see
+    sdkconfig.defaults), so compressed bitmaps (lv_font_conv RLE output,
+    .bitmap_format 1/2) have no decoder: LVGL skips those glyphs and the screen
+    goes blank without anything in the log. Regenerate the font with
+    `lv_font_conv --no-compress`.
+    """
+    with open(font_file, "r", encoding="utf-8", errors="ignore") as font:
+        content = font.read()
+    if re.search(r"\.bitmap_format\s*=\s*[12]", content):
+        print(
+            f"WARNING: {font_file} stores compressed glyph bitmaps "
+            "(.bitmap_format != 0). LVGL is built with "
+            "CONFIG_LV_USE_FONT_COMPRESSED=n and renders them as blank glyphs "
+            "without logging an error. Regenerate the font with "
+            "`lv_font_conv --no-compress`."
+        )
+        return True
+    return False
+
+
 def process_text_font(text_font_file, assets_dir):
     """Process text_font parameter"""
     if not text_font_file:
         return None
-    
+
+    check_text_font_bitmap_format(text_font_file)
+
     # Copy input file to build/assets directory
     font_filename = os.path.basename(text_font_file)
     font_dst = os.path.join(assets_dir, font_filename)
