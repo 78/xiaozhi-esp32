@@ -226,14 +226,18 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         return false;
     }
 
-    processing_task_ = xTaskCreateStatic(
+    // Pin to core 0: this task runs at priority 3, higher than the LVGL task (1).
+    // If the scheduler places it on core 1 it preempts the renderer on every audio
+    // fetch, which drops the frame rate (14.9 fps -> 8.6 fps measured). Sharing a
+    // core with the audio input task makes them yield by normal time slicing.
+    processing_task_ = xTaskCreateStaticPinnedToCore(
         [](void* arg) {
             auto* engine = static_cast<AfeAudioEngine*>(arg);
             engine->ProcessingTask();
             vTaskDelete(nullptr);
         },
         "audio_afe", kProcessingTaskStackSize, this, 3, processing_task_stack_,
-        processing_task_buffer_);
+        processing_task_buffer_, 0);
     if (processing_task_ == nullptr) {
         ESP_LOGE(TAG, "Failed to create AFE processing task, internal free=%u largest=%u",
                  heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
