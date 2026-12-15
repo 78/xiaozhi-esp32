@@ -24,6 +24,9 @@
 #include "fixed_queue.h"
 #include "ogg_demuxer.h"
 #include "protocol.h"
+#if CONFIG_USE_OIDO_LOCAL_TRANSCRIPT
+#include "oido_transcriber.h"
+#endif
 
 /*
  * There are two types of audio data flow:
@@ -87,6 +90,10 @@ struct AudioServiceCallbacks {
     // Fired when the decode/playback queues and their in-flight work are drained.
     std::function<void(void)> on_playback_drained;
     std::function<void(uint32_t playback_id, uint32_t media_position_ms)> on_playback_progress;
+#if CONFIG_USE_OIDO_LOCAL_TRANSCRIPT
+    // Text of each user utterance, recognized on the device (runs on the transcriber task).
+    std::function<void(const std::string&)> on_local_transcript;
+#endif
 };
 
 enum AudioTaskType {
@@ -155,6 +162,9 @@ private:
     AudioServiceCallbacks callbacks_;
     std::unique_ptr<AudioEngine> audio_engine_;
     std::unique_ptr<AudioDebugger> audio_debugger_;
+#if CONFIG_USE_OIDO_LOCAL_TRANSCRIPT
+    std::unique_ptr<OidoTranscriber> oido_transcriber_;
+#endif
     void* opus_encoder_ = nullptr;
     void* opus_decoder_ = nullptr;
     std::mutex decoder_mutex_;

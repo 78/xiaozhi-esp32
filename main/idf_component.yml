@@ -163,6 +163,16 @@ dependencies:
     public: true
     version: '*'
 
+  # Optional offline transcript (CONFIG_USE_OIDO_LOCAL_TRANSCRIPT). GPL-3.0 code with
+  # non-commercial model files, so it is only fetched when that option is enabled.
+  lokutor/oido:
+    git: https://github.com/lokutor-ai/oido.git
+    path: components/oido
+    version: 13f88412d9a49978c02902a6578871c01fd47a34
+    rules:
+    - if: target in [esp32s3]
+    - if: $CONFIG{USE_OIDO_LOCAL_TRANSCRIPT} == True
+
   ## Required IDF version
   idf:
     version: '>=6.0.1'
