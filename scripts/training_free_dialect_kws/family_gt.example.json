@@ -1,0 +1,6 @@
+[
+  {"command": "开灯", "start_sec": 12.0, "end_sec": 12.9},
+  {"command": "关灯", "start_sec": 27.5, "end_sec": 28.4},
+  {"command": "开灯", "start_sec": 48.2, "end_sec": 49.1},
+  {"command": "关灯", "start_sec": 71.0, "end_sec": 71.9}
+]
