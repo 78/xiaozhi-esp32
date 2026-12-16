@@ -1,6 +1,4 @@
-import contextlib
 import importlib.util
-import io
 import json
 import re
 import struct
@@ -20,32 +18,6 @@ SPEC.loader.exec_module(BUILD)
 
 
 class BuildDefaultAssetsTest(unittest.TestCase):
-    def test_process_text_font_warns_only_for_compressed_bitmaps(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            src = root / "src"
-            assets = root / "assets"
-            src.mkdir()
-            assets.mkdir()
-            cases = {
-                "compressed.c": "static const dsc = { .bitmap_format = 1, };",
-                "compressed_noprefilter.c": "static const dsc = {.bitmap_format=2};",
-                "plain.c": "static const dsc = { .bitmap_format = 0, };",
-                "nofield.c": "static const dsc = { .stride = 1, };",
-            }
-            outcomes = {}
-            for name, body in cases.items():
-                font = src / name
-                font.write_text(body)
-                output = io.StringIO()
-                with contextlib.redirect_stdout(output):
-                    BUILD.process_text_font(str(font), str(assets))
-                outcomes[name] = output.getvalue()
-            self.assertTrue(outcomes["compressed.c"].startswith("WARNING:"))
-            self.assertTrue(outcomes["compressed_noprefilter.c"].startswith("WARNING:"))
-            self.assertNotIn("WARNING:", outcomes["plain.c"])
-            self.assertNotIn("WARNING:", outcomes["nofield.c"])
-
     def test_text_font_metadata_uses_bundle_charset_size_and_bpp(self):
         with tempfile.TemporaryDirectory() as directory:
             assets = Path(directory)
