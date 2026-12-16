@@ -441,6 +441,24 @@ The script:
 - Builds `build/merged-binary.bin` without creating a ZIP by default. Pass
   `--zip` to recreate `releases/v<version>_<name>.zip`.
 
+#### Windows: `FileNotFoundError` while unpacking `esp_video`
+
+If `idf.py set-target` fails on `example_video_common_board.h` under
+`Espressif\ComponentManager\Cache`, the full path may exceed the Windows
+path limit for the process unpacking the component. Moving the project
+won't shorten this cache path.
+
+In an ESP-IDF PowerShell terminal, set a short, writable cache path and
+retry the failed command. For example, for ESP32-S3:
+
+```powershell
+$env:IDF_COMPONENT_CACHE_PATH = "$HOME\.idf-cache"
+idf.py set-target esp32s3
+```
+
+The setting applies to this terminal session. The Component Manager will
+download any dependencies missing from the new cache. See [#2514](https://github.com/78/xiaozhi-esp32/issues/2514).
+
 #### Windows: command line too long
 
 If a Windows build fails with a Ninja `CreateProcess` error because the compiler
