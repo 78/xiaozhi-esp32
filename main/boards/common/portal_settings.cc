@@ -401,6 +401,14 @@ constexpr Translation kFirecrawlTranslations[] = {
     {"zh-TW", "api_key.help", "填寫金鑰以啟用 Firecrawl 搜尋，清除金鑰即可停用。"},
     {"zh-TW", "api_key.invalid", "請輸入有效的 Firecrawl API 金鑰，或清空此欄位。"},
 };
+constexpr Translation kSearchApiTranslations[] = {
+    {"zh-CN", "api_key.label", "SearchApi API 密钥"},
+    {"zh-CN", "api_key.help", "填写密钥以启用 SearchApi 搜索，清除密钥即可停用。"},
+    {"zh-CN", "api_key.invalid", "请输入有效的 SearchApi API 密钥，或清空此字段。"},
+    {"zh-TW", "api_key.label", "SearchApi API 金鑰"},
+    {"zh-TW", "api_key.help", "填寫金鑰以啟用 SearchApi 搜尋，清除金鑰即可停用。"},
+    {"zh-TW", "api_key.invalid", "請輸入有效的 SearchApi API 金鑰，或清空此欄位。"},
+};
 
 SaveResult SaveApiKey(const Values& values, esp_err_t (*save)(const std::string&),
                       const char* invalid_message) {
@@ -427,6 +435,11 @@ SaveResult SaveTavilyKey(const Values& values) {
 SaveResult SaveFirecrawlKey(const Values& values) {
     return SaveApiKey(values, McpTools::SaveFirecrawlApiKey,
                       "Enter a valid Firecrawl API key or clear the field.");
+}
+
+SaveResult SaveSearchApiKey(const Values& values) {
+    return SaveApiKey(values, McpTools::SaveSearchApiApiKey,
+                      "Enter a valid SearchApi API key or clear the field.");
 }
 
 SaveResult SaveOta(const Values& values) {
@@ -594,14 +607,35 @@ wifi_config::Group FirecrawlGroup() {
         .save = SaveFirecrawlKey};
 }
 
+wifi_config::Group SearchApiGroup() {
+    using namespace wifi_config;
+    return {
+        .id = "searchapi",
+        .title = "SearchApi",
+        .fields = {{.id = "api_key",
+                    .label = "SearchApi API Key",
+                    .help = "Enter a key to enable SearchApi Google search. Clear the key to "
+                            "disable it.",
+                    .max_length = McpTools::kSearchApiApiKeyMaxLength,
+                    .clearable = true}},
+        .translations = kSearchApiTranslations,
+        .load =
+            [] {
+                const bool configured = McpTools::HasSearchApiApiKey();
+                return Values{{"api_key", std::string(configured ? kApiKeyPlaceholder : "")}};
+            },
+        .save = SaveSearchApiKey};
+}
+
 }  // namespace
 
 std::vector<wifi_config::Group> MakeXiaozhiPortalSettings() {
     std::vector<wifi_config::Group> groups;
-    groups.reserve(4);
+    groups.reserve(5);
     groups.push_back(OtaGroup());
     groups.push_back(SleepGroup());
     groups.push_back(TavilyGroup());
     groups.push_back(FirecrawlGroup());
+    groups.push_back(SearchApiGroup());
     return groups;
 }
