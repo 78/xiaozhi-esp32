@@ -48,8 +48,10 @@ gpio_num_t pullup_pin = -1, pulldown_pin = -1;
 unsigned long long ext1_mask = 0;
 int ext1_mode = -1, deep_sleep_calls = 0;
 
-void gpio_pullup_en(gpio_num_t pin) { pullup_pin = pin; }
-void gpio_pulldown_dis(gpio_num_t pin) { pulldown_pin = pin; }
+void rtc_gpio_pullup_en(gpio_num_t pin) { pullup_pin = pin; }
+void rtc_gpio_pulldown_dis(gpio_num_t pin) { pulldown_pin = pin; }
+bool rtc_gpio_is_valid_gpio(gpio_num_t pin) { return pin >= 0 && pin < 46; }
+#define GPIO_IS_VALID_GPIO(pin) ((pin) >= 0 && (pin) < 64)
 esp_err_t esp_sleep_enable_ext1_wakeup(unsigned long long mask, int mode) {
     ext1_mask = mask;
     ext1_mode = mode;
@@ -96,6 +98,15 @@ int main(int argc, char** argv) {
     }
 
     deep_enabled = true;
+    if (test == "invalid_button") {
+        // A wake button that cannot wake must refuse the sleep before any
+        // hardware access: the ext1 mask shift must never see it.
+        assert(!TryPowerOffDeepSleep(-1));  // not a GPIO at all
+        assert(!TryPowerOffDeepSleep(47));  // not RTC-capable: no ext1 wake
+        assert(pullup_pin == -1 && pulldown_pin == -1 && ext1_mask == 0);
+        assert(deep_sleep_calls == 0);
+        return 0;
+    }
     if (test == "enabled") {
         assert(TryPowerOffDeepSleep(button));
         // The wake source must be armed on the button alone, ANY_LOW.
@@ -131,6 +142,9 @@ int main(int argc, char** argv) {
 
     def test_enabled_arms_ext1_on_the_button_only(self):
         self.run_case("enabled")
+
+    def test_invalid_wake_button_refuses_to_sleep(self):
+        self.run_case("invalid_button")
 
     def test_ext1_failure_refuses_to_sleep(self):
         self.run_case("ext1_failure")

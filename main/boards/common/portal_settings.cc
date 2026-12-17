@@ -1,5 +1,6 @@
 #include "portal_settings.h"
 
+#include "board.h"
 #include "mcp_tools.h"
 #include "ota.h"
 #include "settings.h"
@@ -199,6 +200,7 @@ constexpr Translation kSleepTranslations[] = {
     {"fil-PH", "dim.unit", "min"},
     {"fil-PH", "off.unit", "min"},
     {"fil-PH", "off.order", "Dapat mas huli ang pagpatay kaysa sa pagdilim ng screen."},
+    {"fil-PH", "deep.label", "Malalim na pagtulog kapag pinatay"},
     {"fr-FR", "title", "Mode veille"},
     {"fr-FR", "enabled.label", "Mode veille"},
     {"fr-FR", "dim.label", "Atténuer l'écran après"},
@@ -502,7 +504,7 @@ Values LoadSleep() {
     return {{"enabled", settings.GetBool("sleep_mode", true)},
             {"dim", ReadMinutes(settings, "sleep_dim_min")},
             {"off", ReadMinutes(settings, "sleep_off_min")},
-            {"deep", settings.GetBool("deep_sleep", false)}};
+            {"deep", settings.GetBool("deep_sleep", true)}};
 }
 
 esp_err_t WriteMinutes(nvs_handle_t nvs, const char* key, const Value& value) {
@@ -574,33 +576,37 @@ wifi_config::Group OtaGroup() {
 
 wifi_config::Group SleepGroup() {
     using namespace wifi_config;
+    std::vector<Field> fields = {
+        {.id = "enabled", .type = FieldType::Boolean, .label = "Sleep mode"},
+        {.id = "dim",
+         .type = FieldType::Integer,
+         .label = "Screen dim after",
+         .unit = "min",
+         .min = 0,
+         .max = 1440,
+         .enabled_by = "enabled"},
+        {.id = "off",
+         .type = FieldType::Integer,
+         .label = "Power off after",
+         .unit = "min",
+         .min = 0,
+         .max = 1440,
+         .enabled_by = "enabled"},
+    };
+    // The toggle belongs only on boards that wired the deep sleep power-off
+    // stage; anywhere else it would control nothing.
+    if (Board::GetInstance().SupportsDeepSleepPowerOff()) {
+        fields.push_back({.id = "deep",
+                          .type = FieldType::Boolean,
+                          .label = "Deep sleep on power off",
+                          .help = "Powers the device down to deep sleep at power off; only the BOOT "
+                                  "button wakes it.",
+                          .enabled_by = "enabled"});
+    }
     return {.id = "sleep",
             .title = "Sleep mode",
             .help = "Leave a timer blank to use the board default. Enter 0 to disable that timer.",
-            .fields =
-                {
-                    {.id = "enabled", .type = FieldType::Boolean, .label = "Sleep mode"},
-                    {.id = "dim",
-                     .type = FieldType::Integer,
-                     .label = "Screen dim after",
-                     .unit = "min",
-                     .min = 0,
-                     .max = 1440,
-                     .enabled_by = "enabled"},
-                    {.id = "off",
-                     .type = FieldType::Integer,
-                     .label = "Power off after",
-                     .unit = "min",
-                     .min = 0,
-                     .max = 1440,
-                     .enabled_by = "enabled"},
-                    {.id = "deep",
-                     .type = FieldType::Boolean,
-                     .label = "Deep sleep on power off",
-                     .help = "Powers the device down to deep sleep at power off; only the BOOT "
-                             "button wakes it.",
-                     .enabled_by = "enabled"},
-                },
+            .fields = fields,
             .translations = kSleepTranslations,
             .load = LoadSleep,
             .save = SaveSleep};

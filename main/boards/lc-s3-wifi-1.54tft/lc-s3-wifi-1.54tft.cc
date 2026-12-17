@@ -51,6 +51,10 @@ private:
             GetBacklight()->SetBrightness(1);
         });
         power_save_timer_->OnExitSleepMode([this]() {
+            // The shutdown stage switched the panel off unconditionally, so
+            // bring it back here: SetPowerSaveMode() only switches the panel
+            // when the web config enables ps_display_off.
+            esp_lcd_panel_disp_on_off(panel, true);
             GetDisplay()->SetPowerSaveMode(false);
             GetBacklight()->RestoreBrightness();
         });
@@ -226,6 +230,8 @@ public:
         level = power_manager_->GetBatteryLevel();
         return true;
     }
+
+    virtual bool SupportsDeepSleepPowerOff() override { return true; }
 
     virtual void SetPowerSaveLevel(PowerSaveLevel level) override {
         if (level != PowerSaveLevel::LOW_POWER) {

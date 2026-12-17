@@ -84,6 +84,10 @@ public:
     virtual void SetNetworkEventCallback(NetworkEventCallback callback) { (void)callback; }
     virtual const char* GetNetworkStateIcon() = 0;
     virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging);
+    // Whether the board wired the deep sleep power-off stage
+    // (PowerSaveTimer::SetDeepSleepOnShutdown). Gates the "deep_sleep" web
+    // config toggle: boards that never sleep at power off have no use for it.
+    virtual bool SupportsDeepSleepPowerOff() { return false; }
     virtual std::string GetSystemInfoJson();
     static const char* ResetReasonName(esp_reset_reason_t reason);
     virtual void SetPowerSaveLevel(PowerSaveLevel level) = 0;

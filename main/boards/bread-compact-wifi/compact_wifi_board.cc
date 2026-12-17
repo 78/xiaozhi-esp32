@@ -112,7 +112,17 @@ private:
             GetDisplay()->SetPowerSaveMode(true);
         });
         power_save_timer_->OnExitSleepMode([this]() {
+            // The shutdown step switched the panel off explicitly, so bring it
+            // back here: SetPowerSaveMode() only switches the panel when the
+            // web config enables ps_display_off.
+            esp_lcd_panel_disp_on_off(panel_, true);
             GetDisplay()->SetPowerSaveMode(false);
+        });
+        power_save_timer_->OnShutdownRequest([this]() {
+            // Power the panel off explicitly before the deep sleep entry:
+            // SetPowerSaveMode() only switches the panel when the web config
+            // enables ps_display_off, and the sleep must not leave the OLED lit.
+            esp_lcd_panel_disp_on_off(panel_, false);
         });
         power_save_timer_->SetDeepSleepOnShutdown(BOOT_BUTTON_GPIO);
         power_save_timer_->SetEnabled(true);
@@ -135,6 +145,7 @@ private:
         });
 
         volume_up_button_.OnClick([this]() {
+            power_save_timer_->WakeUp();
             auto codec = GetAudioCodec();
             auto volume = codec->output_volume() + 10;
             if (volume > 100) {
@@ -145,11 +156,13 @@ private:
         });
 
         volume_up_button_.OnLongPress([this]() {
+            power_save_timer_->WakeUp();
             GetAudioCodec()->SetOutputVolume(100);
             GetDisplay()->ShowNotification(Lang::Strings::MAX_VOLUME);
         });
 
         volume_down_button_.OnClick([this]() {
+            power_save_timer_->WakeUp();
             auto codec = GetAudioCodec();
             auto volume = codec->output_volume() - 10;
             if (volume < 0) {
@@ -160,6 +173,7 @@ private:
         });
 
         volume_down_button_.OnLongPress([this]() {
+            power_save_timer_->WakeUp();
             GetAudioCodec()->SetOutputVolume(0);
             GetDisplay()->ShowNotification(Lang::Strings::MUTED);
         });
@@ -186,6 +200,15 @@ public:
     virtual Led* GetLed() override {
         static SingleLed led(BUILTIN_LED_GPIO);
         return &led;
+    }
+
+    virtual bool SupportsDeepSleepPowerOff() override { return true; }
+
+    virtual void SetPowerSaveLevel(PowerSaveLevel level) override {
+        if (level != PowerSaveLevel::LOW_POWER) {
+            power_save_timer_->WakeUp();
+        }
+        WifiBoard::SetPowerSaveLevel(level);
     }
 
     virtual AudioCodec* GetAudioCodec() override {
