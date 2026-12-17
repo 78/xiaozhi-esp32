@@ -208,6 +208,7 @@ void Application::Run() {
         auto bits = xEventGroupWaitBits(event_group_, ALL_EVENTS, pdTRUE, pdFALSE, portMAX_DELAY);
 
         if (bits & MAIN_EVENT_ERROR) {
+            CancelTts();
             if (GetDeviceState() == kDeviceStateNotifying) {
                 StopNotification();
             }
@@ -591,7 +592,16 @@ void Application::InitializeProtocol() {
     });
 
     protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
-        if (GetDeviceState() == kDeviceStateSpeaking) {
+        std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
+        // The main task publishes Speaking before resetting the decoder.
+        // Keep buffering until the reset and the FIFO drain have both finished.
+        if (tts_start_pending_) {
+            if (pending_tts_packets_.size() < MAX_DECODE_PACKETS_IN_QUEUE) {
+                pending_tts_packets_.push_back(std::move(packet));
+            } else {
+                ESP_LOGW(TAG, "TTS startup buffer full");
+            }
+        } else if (tts_accepting_ && GetDeviceState() == kDeviceStateSpeaking) {
             audio_service_.PushPacketToDecodeQueue(std::move(packet));
         }
     });
@@ -607,6 +617,7 @@ void Application::InitializeProtocol() {
     });
 
     protocol_->OnAudioChannelClosed([this, &board]() {
+        CancelTts();
         board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
         Schedule([this]() {
             auto display = Board::GetInstance().GetDisplay();
@@ -661,12 +672,58 @@ void Application::InitializeProtocol() {
                 return;
             }
             if (strcmp(state->valuestring, "start") == 0) {
-                Schedule([this]() {
-                    aborted_ = false;
-                    SetDeviceState(kDeviceStateSpeaking);
+                uint32_t epoch;
+                {
+                    std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
+                    epoch = ++tts_epoch_;
+                    tts_accepting_ = false;
+                    tts_start_pending_ = true;
+                    pending_tts_packets_.clear();
+                }
+                Schedule([this, epoch]() {
+                    {
+                        std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
+                        if (epoch != tts_epoch_ || !tts_start_pending_) {
+                            return;
+                        }
+                    }
+                    const auto state = GetDeviceState();
+                    if (state == kDeviceStateIdle || state == kDeviceStateListening) {
+                        aborted_ = false;
+                        // State changes are asynchronous. Finish the reset before
+                        // releasing buffered frames to the decoder.
+                        if (SetDeviceState(kDeviceStateSpeaking)) {
+                            audio_service_.ResetDecoder();
+                        }
+                    }
+                    std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
+                    if (epoch != tts_epoch_ || !tts_start_pending_) {
+                        return;
+                    }
+                    tts_start_pending_ = false;
+                    tts_accepting_ = GetDeviceState() == kDeviceStateSpeaking;
+                    if (tts_accepting_) {
+                        // The default enqueue is nonblocking. Serialize it with live audio.
+                        for (auto& packet : pending_tts_packets_) {
+                            audio_service_.PushPacketToDecodeQueue(std::move(packet));
+                        }
+                    }
+                    pending_tts_packets_.clear();
                 });
             } else if (strcmp(state->valuestring, "stop") == 0) {
-                Schedule([this]() {
+                uint32_t epoch;
+                {
+                    std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
+                    epoch = tts_epoch_;
+                }
+                Schedule([this, epoch]() {
+                    {
+                        std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
+                        if (epoch != tts_epoch_) {
+                            return;
+                        }
+                        tts_accepting_ = false;
+                    }
                     if (GetDeviceState() == kDeviceStateSpeaking) {
                         if (listening_mode_ == kListeningModeManualStop) {
                             SetDeviceState(kDeviceStateIdle);
@@ -1089,7 +1146,6 @@ void Application::HandleStateChangedEvent() {
                 // Only AFE wake word can be detected in speaking mode
                 audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
             }
-            audio_service_.ResetDecoder();
             break;
         case kDeviceStateNotifying:
             display->SetStatus(Lang::Strings::SPEAKING);
@@ -1290,7 +1346,16 @@ void Application::Schedule(std::function<void()>&& callback) {
     xEventGroupSetBits(event_group_, MAIN_EVENT_SCHEDULE);
 }
 
+void Application::CancelTts() {
+    std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
+    // Preserve a queued stop for this utterance. Only a new start supersedes it.
+    tts_start_pending_ = false;
+    tts_accepting_ = false;
+    pending_tts_packets_.clear();
+}
+
 void Application::AbortSpeaking(AbortReason reason) {
+    CancelTts();
     ESP_LOGI(TAG, "Abort speaking");
     aborted_ = true;
     if (protocol_) {
