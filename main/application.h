@@ -160,6 +160,11 @@ private:
     // Serialize incoming audio with the main task during decoder startup.
     std::mutex tts_buffer_mutex_;
     std::deque<std::unique_ptr<AudioStreamPacket>> pending_tts_packets_;
+    // MQTT control and UDP audio have no shared utterance ID.
+    static constexpr int64_t tts_guard_us_ = 500000;
+    static constexpr int64_t tts_window_us_ = 900000;
+    int64_t tts_ignore_until_us_ = 0;
+    int64_t tts_expires_us_ = 0;
     uint32_t tts_epoch_ = 0;
     bool tts_start_pending_ = false;
     bool tts_overflow_logged_ = false;

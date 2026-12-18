@@ -42,7 +42,9 @@ class TtsStartupTest(unittest.TestCase):
 #define ESP_LOGI(...) ((void)0)
 int warnings=0;
 #define ESP_LOGW(...) (++warnings)
-#define MAX_DECODE_PACKETS_IN_QUEUE 40
+#define MAX_DECODE_PACKETS_IN_QUEUE 20
+int64_t now_us=1000000;
+int64_t esp_timer_get_time(){return now_us;}
 struct AudioStreamPacket { int id; };
 using Packet=std::unique_ptr<AudioStreamPacket>;
 struct cJSON { const char* valuestring; };
@@ -102,7 +104,7 @@ struct Application {
         return true;
     }
     @members
-    void setup(){ @audio }
+    void setup(bool use_udp=true){ @audio }
     void json(const char* state_value){
         cJSON message{state_value};
         auto root=&message;
@@ -184,6 +186,51 @@ int main(){
     a.json("start"); a.drain();
     a.ResetProtocol(); a.json("stop"); a.drain();
     assert(!a.protocol_ && a.device_state_==kDeviceStateIdle);
+    // MQTT control can lag a whole UDP reply. Do not play before start.
+    Application b;
+    b.setup();
+    auto& frames=b.audio_service_.frames;
+    for(int i=10;i<20;++i){proto.send(i); now_us+=60000;}
+    assert(frames.empty());
+    b.json("start"); b.json("stop"); b.drain();
+    assert((frames==std::vector<int>{10,11,12,13,14,15,16,17,18,19,2,3}));
+    // Tail packets after stop must not leak into the next reply.
+    proto.send(99);
+    now_us+=600000;
+    proto.send(20); b.json("start"); proto.send(21); b.drain();
+    assert((frames==std::vector<int>{20,21,2,3}));
+    b.json("stop"); b.drain();
+    now_us+=1000000; proto.send(98); now_us+=1500000;
+    b.json("start"); b.drain();
+    assert((frames==std::vector<int>{2,3}));
+    b.json("stop"); b.drain();
+    now_us+=1000000; proto.send(97); b.CancelTts(); proto.send(96);
+    b.json("start"); b.drain();
+    assert((frames==std::vector<int>{2,3}));
+    b.json("stop"); b.drain();
+    now_us+=1000000; proto.send(95); b.json("start"); b.json("start"); b.drain();
+    assert((frames==std::vector<int>{2,3}));
+    Application idle;
+    idle.setup();
+    idle.device_state_=kDeviceStateIdle;
+    proto.send(93); idle.json("start"); idle.drain();
+    assert((idle.audio_service_.frames==std::vector<int>{2,3}));
+    Application orphan;
+    orphan.setup();
+    proto.send(91); orphan.json("stop"); orphan.drain();
+    orphan.json("start"); orphan.drain();
+    assert((orphan.audio_service_.frames==std::vector<int>{2,3}));
+    Application ws;
+    ws.setup(false); proto.send(94); ws.json("start"); ws.drain();
+    assert((ws.audio_service_.frames==std::vector<int>{2,3}));
+    Application full;
+    full.setup();
+    for(int i=0;i<70;++i) proto.send(i);
+    assert(full.pending_tts_packets_.size()==MAX_DECODE_PACKETS_IN_QUEUE);
+    full.json("start"); full.drain();
+    for(int i=0;i<MAX_DECODE_PACKETS_IN_QUEUE;++i) assert(full.audio_service_.frames.at(i)==i);
+    assert(warnings==2);
+
 }
 """
         # In the original implementation the later state event cleared frames
