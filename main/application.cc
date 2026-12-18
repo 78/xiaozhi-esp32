@@ -592,13 +592,14 @@ void Application::InitializeProtocol() {
     });
 
     protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
-        std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
-        // The main task publishes Speaking before resetting the decoder.
-        // Keep buffering until the reset and the FIFO drain have both finished.
+        std::unique_lock<std::mutex> lock(tts_buffer_mutex_);
+        // Keep buffering until the decoder reset and FIFO drain have both finished.
         if (tts_start_pending_) {
             if (pending_tts_packets_.size() < MAX_DECODE_PACKETS_IN_QUEUE) {
                 pending_tts_packets_.push_back(std::move(packet));
-            } else {
+            } else if (!tts_overflow_logged_) {
+                tts_overflow_logged_ = true;
+                lock.unlock();
                 ESP_LOGW(TAG, "TTS startup buffer full");
             }
         } else if (tts_accepting_ && GetDeviceState() == kDeviceStateSpeaking) {
@@ -678,6 +679,7 @@ void Application::InitializeProtocol() {
                     epoch = ++tts_epoch_;
                     tts_accepting_ = false;
                     tts_start_pending_ = true;
+                    tts_overflow_logged_ = false;
                     pending_tts_packets_.clear();
                 }
                 Schedule([this, epoch]() {
@@ -688,13 +690,18 @@ void Application::InitializeProtocol() {
                         }
                     }
                     const auto state = GetDeviceState();
-                    if (state == kDeviceStateIdle || state == kDeviceStateListening) {
+                    // A newer start can supersede a queued stop while still speaking.
+                    if (state == kDeviceStateSpeaking ||
+                        ((state == kDeviceStateIdle || state == kDeviceStateListening) &&
+                         SetDeviceState(kDeviceStateSpeaking))) {
                         aborted_ = false;
-                        // State changes are asynchronous. Finish the reset before
-                        // releasing buffered frames to the decoder.
-                        if (SetDeviceState(kDeviceStateSpeaking)) {
-                            audio_service_.ResetDecoder();
+                        // A short reply can reach Listening before the state event runs.
+                        // Gate the microphone before releasing any audio to the decoder.
+                        if (listening_mode_ != kListeningModeRealtime) {
+                            audio_service_.EnableVoiceProcessing(false);
+                            audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
                         }
+                        audio_service_.ResetDecoder();
                     }
                     std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
                     if (epoch != tts_epoch_ || !tts_start_pending_) {
@@ -1140,12 +1147,6 @@ void Application::HandleStateChangedEvent() {
             break;
         case kDeviceStateSpeaking:
             display->SetStatus(Lang::Strings::SPEAKING);
-
-            if (listening_mode_ != kListeningModeRealtime) {
-                audio_service_.EnableVoiceProcessing(false);
-                // Only AFE wake word can be detected in speaking mode
-                audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
-            }
             break;
         case kDeviceStateNotifying:
             display->SetStatus(Lang::Strings::SPEAKING);
@@ -1551,7 +1552,7 @@ void Application::ResetProtocol() {
         if (protocol_ && protocol_->IsAudioChannelOpened()) {
             protocol_->CloseAudioChannel();
         }
-        // Reset protocol
         protocol_.reset();
+        CancelTts();
     });
 }

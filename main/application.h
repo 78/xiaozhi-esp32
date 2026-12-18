@@ -162,6 +162,7 @@ private:
     std::deque<std::unique_ptr<AudioStreamPacket>> pending_tts_packets_;
     uint32_t tts_epoch_ = 0;
     bool tts_start_pending_ = false;
+    bool tts_overflow_logged_ = false;
     bool tts_accepting_ = false;
     void CancelTts();
 

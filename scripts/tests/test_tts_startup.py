@@ -10,9 +10,18 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def between(text, start, end):
-    pos = text.index(start)
-    return text[pos:text.index(end, pos)]
+def block(text, marker):
+    """Extract one braced C++ block without relying on the next declaration."""
+    start = text.index(marker)
+    depth = 0
+    for i in range(text.index('{', start), len(text)):
+        if text[i] == '{':
+            depth += 1
+        elif text[i] == '}':
+            depth -= 1
+            if depth == 0:
+                return text[start:i + 1]
+    raise ValueError(f'Unclosed block: {marker}')
 
 
 class TtsStartupTest(unittest.TestCase):
@@ -23,6 +32,7 @@ class TtsStartupTest(unittest.TestCase):
 #include <mutex>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <memory>
 #include <functional>
 #include <vector>
@@ -30,7 +40,8 @@ class TtsStartupTest(unittest.TestCase):
 #include <cassert>
 #include <cstdio>
 #define ESP_LOGI(...) ((void)0)
-#define ESP_LOGW(...) ((void)0)
+int warnings=0;
+#define ESP_LOGW(...) (++warnings)
 #define MAX_DECODE_PACKETS_IN_QUEUE 40
 struct AudioStreamPacket { int id; };
 using Packet=std::unique_ptr<AudioStreamPacket>;
@@ -43,17 +54,36 @@ const cJSON* cJSON_GetObjectItem(const cJSON* s, const char* k){
 struct Protocol {
     std::function<void(Packet)> audio;
     void OnIncomingAudio(std::function<void(Packet)> fn){audio=fn;}
+    bool IsAudioChannelOpened(){return false;}
+    void CloseAudioChannel(){}
     void send(int n){audio(std::make_unique<AudioStreamPacket>(AudioStreamPacket{n}));}
 } proto;
-enum { kDeviceStateListening, kDeviceStateSpeaking, kDeviceStateIdle, kListeningModeManualStop };
+enum { kDeviceStateListening, kDeviceStateSpeaking, kDeviceStateIdle, kDeviceStateNotifying };
+enum { kListeningModeAutoStop, kListeningModeManualStop, kListeningModeRealtime };
 struct Application {
-    Protocol *protocol_=&proto;
+    std::shared_ptr<Protocol> protocol_{&proto, [](Protocol*){}};
+    bool pending_listening_start_=false, play_popup_on_listening_=false;
+    void StartListeningAudio(){audio_service_.EnableVoiceProcessing(true);}
+    void ConfigureWakeWordForListening(){}
+    void StopNotification(){}
+    void ResetProtocol();
+    void listening_event(){ @listening }
     int device_state_=kDeviceStateListening, listening_mode_=0;
     std::deque<std::function<void()>> jobs;
     struct Sink {
         std::vector<int> frames;
-        void ResetDecoder(){frames.clear();proto.send(3);}
-        void PushPacketToDecodeQueue(Packet p){frames.push_back(p->id);}
+        bool mic=true, wake=false;
+        std::string events;
+        bool IsAudioProcessorRunning(){return mic;}
+        bool IsPlaybackIdle(){return frames.empty();}
+        bool IsAfeWakeWord(){return true;}
+        void EnableVoiceProcessing(bool value){mic=value; events+="mic ";}
+        void EnableWakeWordDetection(bool value){wake=value; events+="wake ";}
+        void ResetDecoder(){events+="reset ";frames.clear();proto.send(3);}
+        void PushPacketToDecodeQueue(Packet p){
+            events+="frame ";
+            if(frames.size()<MAX_DECODE_PACKETS_IN_QUEUE) frames.push_back(p->id);
+        }
     } audio_service_;
     void Schedule(std::function<void()> fn){jobs.push_back(fn);}
     void drain(){while(!jobs.empty()){auto f=jobs.front(); jobs.pop_front(); f();}}
@@ -73,10 +103,10 @@ struct Application {
         auto root=&message;
         auto type=cJSON_GetObjectItem(root,"type");
         @json
-        }}
     }
 };
 @cancel
+@reset
 int main(){
     Application a;
     a.setup();
@@ -94,13 +124,21 @@ int main(){
     a.CancelTts(); proto.send(6); assert(q.size()==3);
     a.json("stop"); a.drain();
     assert(a.device_state_==kDeviceStateListening);
+    auto& sink=a.audio_service_;
+    sink.mic=true; sink.wake=false; sink.events.clear();
     a.json("start"); proto.send(7); a.json("stop"); a.drain();
     assert((q==std::vector<int>{7,2,3}));
     assert(a.device_state_==kDeviceStateListening);
+    assert(sink.events=="mic wake reset frame frame frame ");
+    assert(!sink.mic && sink.wake);
+    a.listening_event();
+    assert(a.pending_listening_start_ && !sink.mic);
+    a.pending_listening_start_=false;
     a.json("start");
     for(int i=0;i<70;i++) proto.send(i);
     assert(a.pending_tts_packets_.size()==MAX_DECODE_PACKETS_IN_QUEUE);
     a.drain();
+    assert(warnings==1);
     assert(q.size()==MAX_DECODE_PACKETS_IN_QUEUE);
     for(int i=0;i<MAX_DECODE_PACKETS_IN_QUEUE;++i) assert(q[i]==i);
     a.json("stop"); a.CancelTts(); a.drain();
@@ -109,23 +147,42 @@ int main(){
     a.json("start"); proto.send(12); a.drain();
     assert((q==std::vector<int>{12,2,3}));
     assert(a.device_state_==kDeviceStateSpeaking);
+    // The first start has already run. Its queued stop is superseded.
+    q.resize(MAX_DECODE_PACKETS_IN_QUEUE, 99);
+    a.aborted_=true;
+    a.json("stop"); a.json("start"); proto.send(13); a.drain();
+    assert((q==std::vector<int>{13,3}));
+    assert(!a.aborted_ && a.device_state_==kDeviceStateSpeaking);
     a.listening_mode_=kListeningModeManualStop;
     a.json("stop"); a.drain();
     assert(a.device_state_==kDeviceStateIdle);
+    a.listening_mode_=kListeningModeRealtime;
+    sink.mic=true; sink.wake=false; sink.events.clear();
+    a.json("start"); proto.send(14); a.drain();
+    assert(sink.mic && !sink.wake && sink.events=="reset frame frame frame ");
+    a.ResetProtocol(); a.json("start"); proto.send(15); a.drain();
+    assert(!a.protocol_ && a.pending_tts_packets_.empty());
+    assert((q==std::vector<int>{14,2,3}));
 }
 """
         # In the original implementation the later state event cleared frames
         # queued after Speaking was published. Simulate that event separately.
-        speaking = between(cc[cc.index('void Application::HandleStateChangedEvent'):],
-                           'case kDeviceStateSpeaking:', 'case kDeviceStateNotifying:')
+        handler = block(cc, 'void Application::HandleStateChangedEvent')
+        speaking = handler.split('case kDeviceStateSpeaking:')[1].split('break;')[0]
         code = code.replace('@state_event', 'a.audio_service_.ResetDecoder();'
                             if 'audio_service_.ResetDecoder();' in speaking else '')
-        code = code.replace('@members', between(
-            header, 'std::mutex tts_buffer_mutex_', 'int clock_ticks_'))
-        code = code.replace('@audio', between(cc, 'protocol_->OnIncomingAudio(', 'protocol_->OnAudioChannelOpened'))
-        code = code.replace('@json', between(cc[cc.index('protocol_->OnIncomingJson'):],
-            'if (strcmp(type->valuestring, "tts")', '} else if (strcmp(state->valuestring, "sentence_start")'))
-        code = code.replace('@cancel', between(cc, 'void Application::CancelTts()', 'void Application::AbortSpeaking'))
+        code = code.replace('@listening', block(handler, 'if (play_popup_on_listening_ ||'))
+        code = code.replace('@members', '\n'.join(
+            line for line in header.splitlines()
+            if 'tts_' in line or 'void CancelTts();' in line))
+        code = code.replace('@audio', block(cc, 'protocol_->OnIncomingAudio(') + ');')
+        tts = block(cc, 'if (strcmp(type->valuestring, "tts")')
+        start = 'if (strcmp(state->valuestring, "start")'
+        stop = 'if (strcmp(state->valuestring, "stop")'
+        code = code.replace('@json', tts[tts.index('{') + 1:tts.index(start)] +
+                            block(tts, start) + ' else ' + block(tts, stop))
+        code = code.replace('@cancel', block(cc, 'void Application::CancelTts()'))
+        code = code.replace('@reset', block(cc, 'void Application::ResetProtocol()'))
         self.compile_and_run(code)
 
     def compile_and_run(self, code):
