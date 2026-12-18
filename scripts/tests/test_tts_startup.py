@@ -51,7 +51,10 @@ const cJSON* cJSON_GetObjectItem(const cJSON* s, const char* k){
     static const cJSON type{"tts"};
     return strcmp(k,"type")==0 ? &type : s;
 }
+namespace Lang::Sounds { constexpr int OGG_POPUP=0; }
 struct Protocol {
+    int listen_requests=0;
+    void SendStartListening(int){++listen_requests;}
     std::function<void(Packet)> audio;
     void OnIncomingAudio(std::function<void(Packet)> fn){audio=fn;}
     bool IsAudioChannelOpened(){return false;}
@@ -63,17 +66,19 @@ enum { kListeningModeAutoStop, kListeningModeManualStop, kListeningModeRealtime 
 struct Application {
     std::shared_ptr<Protocol> protocol_{&proto, [](Protocol*){}};
     bool pending_listening_start_=false, play_popup_on_listening_=false;
-    void StartListeningAudio(){audio_service_.EnableVoiceProcessing(true);}
+    void StartListeningAudio();
     void ConfigureWakeWordForListening(){}
     void StopNotification(){}
     void ResetProtocol();
     void listening_event(){ @listening }
+    void playback_drained(){ @drained }
     int device_state_=kDeviceStateListening, listening_mode_=0;
     std::deque<std::function<void()>> jobs;
     struct Sink {
         std::vector<int> frames;
         bool mic=true, wake=false;
         std::string events;
+        void PlaySound(int){}
         bool IsAudioProcessorRunning(){return mic;}
         bool IsPlaybackIdle(){return frames.empty();}
         bool IsAfeWakeWord(){return true;}
@@ -107,6 +112,7 @@ struct Application {
 };
 @cancel
 @reset
+@listen_start
 int main(){
     Application a;
     a.setup();
@@ -133,7 +139,17 @@ int main(){
     assert(!sink.mic && sink.wake);
     a.listening_event();
     assert(a.pending_listening_start_ && !sink.mic);
-    a.pending_listening_start_=false;
+    q.clear(); a.playback_drained(); a.playback_drained();
+    assert(sink.mic && proto.listen_requests==1 && !a.pending_listening_start_);
+    a.json("start"); proto.send(8); a.json("stop"); a.drain();
+    a.listening_event();
+    assert(a.pending_listening_start_ && !sink.mic);
+    // Without a close callback the deferred drain must not restart capture.
+    a.ResetProtocol(); a.drain();
+    q.clear(); a.playback_drained();
+    assert(!sink.mic && !a.pending_listening_start_ && proto.listen_requests==1);
+    assert(!a.protocol_ && a.device_state_==kDeviceStateIdle);
+    a.protocol_={&proto, [](Protocol*){}};
     a.json("start");
     for(int i=0;i<70;i++) proto.send(i);
     assert(a.pending_tts_packets_.size()==MAX_DECODE_PACKETS_IN_QUEUE);
@@ -163,6 +179,11 @@ int main(){
     a.ResetProtocol(); a.json("start"); proto.send(15); a.drain();
     assert(!a.protocol_ && a.pending_tts_packets_.empty());
     assert((q==std::vector<int>{14,2,3}));
+    assert(a.device_state_==kDeviceStateIdle);
+    a.protocol_={&proto, [](Protocol*){}};
+    a.json("start"); a.drain();
+    a.ResetProtocol(); a.json("stop"); a.drain();
+    assert(!a.protocol_ && a.device_state_==kDeviceStateIdle);
 }
 """
         # In the original implementation the later state event cleared frames
@@ -172,6 +193,7 @@ int main(){
         code = code.replace('@state_event', 'a.audio_service_.ResetDecoder();'
                             if 'audio_service_.ResetDecoder();' in speaking else '')
         code = code.replace('@listening', block(handler, 'if (play_popup_on_listening_ ||'))
+        code = code.replace('@drained', block(cc, 'if (pending_listening_start_ &&'))
         code = code.replace('@members', '\n'.join(
             line for line in header.splitlines()
             if 'tts_' in line or 'void CancelTts();' in line))
@@ -183,6 +205,7 @@ int main(){
                             block(tts, start) + ' else ' + block(tts, stop))
         code = code.replace('@cancel', block(cc, 'void Application::CancelTts()'))
         code = code.replace('@reset', block(cc, 'void Application::ResetProtocol()'))
+        code = code.replace('@listen_start', block(cc, 'void Application::StartListeningAudio()'))
         self.compile_and_run(code)
 
     def compile_and_run(self, code):

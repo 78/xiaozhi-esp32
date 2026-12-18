@@ -1246,7 +1246,7 @@ void Application::HideStartupWakeWordHint() {
 void Application::StartListeningAudio() {
     // Runs in the main loop, either directly from HandleStateChangedEvent or
     // deferred via MAIN_EVENT_PLAYBACK_DRAINED once the playback queue drains.
-    if (GetDeviceState() != kDeviceStateListening) {
+    if (!protocol_ || GetDeviceState() != kDeviceStateListening) {
         return;
     }
 
@@ -1554,5 +1554,12 @@ void Application::ResetProtocol() {
         }
         protocol_.reset();
         CancelTts();
+        // A closed channel may not emit a close callback. A delayed playback
+        // drain or queued TTS stop must not resume listening on a dead session.
+        pending_listening_start_ = false;
+        const auto state = GetDeviceState();
+        if (state == kDeviceStateSpeaking || state == kDeviceStateListening) {
+            SetDeviceState(kDeviceStateIdle);
+        }
     });
 }
