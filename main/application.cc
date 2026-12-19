@@ -208,6 +208,7 @@ void Application::Run() {
         auto bits = xEventGroupWaitBits(event_group_, ALL_EVENTS, pdTRUE, pdFALSE, portMAX_DELAY);
 
         if (bits & MAIN_EVENT_ERROR) {
+            CancelTts();
             if (GetDeviceState() == kDeviceStateNotifying) {
                 StopNotification();
             }
@@ -297,6 +298,12 @@ void Application::Run() {
 
         if (bits & MAIN_EVENT_CLOCK_TICK) {
             clock_ticks_++;
+            {
+                std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
+                if (!tts_start_pending_ && !pending_tts_packets_.empty()) {
+                    PruneTtsLocked(esp_timer_get_time());
+                }
+            }
             auto display = Board::GetInstance().GetDisplay();
             display->UpdateStatusBar();
 
@@ -574,9 +581,11 @@ void Application::InitializeProtocol() {
 
     display->SetStatus(Lang::Strings::LOADING_PROTOCOL);
 
+    bool use_udp = true;
     if (ota_->HasMqttConfig()) {
         protocol_ = std::make_unique<MqttProtocol>();
     } else if (ota_->HasWebsocketConfig()) {
+        use_udp = false;
         protocol_ = std::make_unique<WebsocketProtocol>();
     } else {
         ESP_LOGW(TAG, "No protocol specified in the OTA config, using MQTT");
@@ -590,9 +599,32 @@ void Application::InitializeProtocol() {
         xEventGroupSetBits(event_group_, MAIN_EVENT_ERROR);
     });
 
-    protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
-        if (GetDeviceState() == kDeviceStateSpeaking) {
+    protocol_->OnIncomingAudio([this, use_udp](std::unique_ptr<AudioStreamPacket> packet) {
+        std::unique_lock<std::mutex> lock(tts_buffer_mutex_);
+        if (tts_accepting_ && GetDeviceState() == kDeviceStateSpeaking) {
             audio_service_.PushPacketToDecodeQueue(std::move(packet));
+            return;
+        }
+        int64_t received_us = 0;
+        if (!tts_start_pending_) {
+            // UDP may beat MQTT start. Only retain a recent burst while listening.
+            if (!use_udp || tts_accepting_ || GetDeviceState() != kDeviceStateListening) {
+                return;
+            }
+            received_us = esp_timer_get_time();
+            if (received_us < tts_ignore_until_us_) {
+                // Wait for a quiet gap after the previous stream's tail.
+                tts_ignore_until_us_ = received_us + tts_guard_us_;
+                return;
+            }
+            PruneTtsLocked(received_us);
+        }
+        if (pending_tts_packets_.size() < MAX_DECODE_PACKETS_IN_QUEUE) {
+            pending_tts_packets_.push_back({received_us, std::move(packet)});
+        } else if (!tts_overflow_logged_) {
+            tts_overflow_logged_ = true;
+            lock.unlock();
+            ESP_LOGW(TAG, "TTS startup buffer full");
         }
     });
 
@@ -607,6 +639,7 @@ void Application::InitializeProtocol() {
     });
 
     protocol_->OnAudioChannelClosed([this, &board]() {
+        CancelTts();
         board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
         Schedule([this]() {
             auto display = Board::GetInstance().GetDisplay();
@@ -661,12 +694,78 @@ void Application::InitializeProtocol() {
                 return;
             }
             if (strcmp(state->valuestring, "start") == 0) {
-                Schedule([this]() {
-                    aborted_ = false;
-                    SetDeviceState(kDeviceStateSpeaking);
+                uint32_t epoch;
+                {
+                    std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
+                    epoch = ++tts_epoch_;
+                    tts_accepting_ = false;
+                    if (tts_start_pending_ || GetDeviceState() != kDeviceStateListening) {
+                        pending_tts_packets_.clear();
+                        tts_overflow_logged_ = false;
+                    } else {
+                        PruneTtsLocked(esp_timer_get_time());
+                    }
+                    tts_start_pending_ = true;
+                }
+                Schedule([this, epoch]() {
+                    {
+                        std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
+                        if (epoch != tts_epoch_ || !tts_start_pending_) {
+                            return;
+                        }
+                    }
+                    const auto state = GetDeviceState();
+                    // A newer start can supersede a queued stop while still speaking.
+                    if (state == kDeviceStateSpeaking ||
+                        ((state == kDeviceStateIdle || state == kDeviceStateListening) &&
+                         SetDeviceState(kDeviceStateSpeaking))) {
+                        aborted_ = false;
+                        // A short reply can reach Listening before the state event runs.
+                        // Gate the microphone before releasing any audio to the decoder.
+                        if (listening_mode_ != kListeningModeRealtime) {
+                            audio_service_.EnableVoiceProcessing(false);
+                            audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
+                        }
+                        audio_service_.ResetDecoder();
+                    }
+                    std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
+                    if (epoch != tts_epoch_ || !tts_start_pending_) {
+                        return;
+                    }
+                    tts_start_pending_ = false;
+                    tts_accepting_ = GetDeviceState() == kDeviceStateSpeaking;
+                    if (tts_accepting_) {
+                        // The default enqueue is nonblocking. Serialize it with live audio.
+                        for (auto& entry : pending_tts_packets_) {
+                            audio_service_.PushPacketToDecodeQueue(std::move(entry.packet));
+                        }
+                    }
+                    pending_tts_packets_.clear();
                 });
             } else if (strcmp(state->valuestring, "stop") == 0) {
-                Schedule([this]() {
+                uint32_t epoch;
+                {
+                    std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
+                    epoch = tts_epoch_;
+                    // Already listening without a confirmed start: invalidate stray UDP now.
+                    // A deferred stop could either lose to the next start or erase fresh frames.
+                    if (!tts_start_pending_ && !tts_accepting_ &&
+                        GetDeviceState() == kDeviceStateListening) {
+                        pending_tts_packets_.clear();
+                        tts_ignore_until_us_ = esp_timer_get_time() + tts_guard_us_;
+                        return;
+                    }
+                }
+                Schedule([this, epoch]() {
+                    {
+                        std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
+                        if (epoch != tts_epoch_) {
+                            return;
+                        }
+                        tts_accepting_ = false;
+                        pending_tts_packets_.clear();
+                        tts_ignore_until_us_ = esp_timer_get_time() + tts_guard_us_;
+                    }
                     if (GetDeviceState() == kDeviceStateSpeaking) {
                         if (listening_mode_ == kListeningModeManualStop) {
                             SetDeviceState(kDeviceStateIdle);
@@ -1083,13 +1182,6 @@ void Application::HandleStateChangedEvent() {
             break;
         case kDeviceStateSpeaking:
             display->SetStatus(Lang::Strings::SPEAKING);
-
-            if (listening_mode_ != kListeningModeRealtime) {
-                audio_service_.EnableVoiceProcessing(false);
-                // Only AFE wake word can be detected in speaking mode
-                audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
-            }
-            audio_service_.ResetDecoder();
             break;
         case kDeviceStateNotifying:
             display->SetStatus(Lang::Strings::SPEAKING);
@@ -1189,7 +1281,7 @@ void Application::HideStartupWakeWordHint() {
 void Application::StartListeningAudio() {
     // Runs in the main loop, either directly from HandleStateChangedEvent or
     // deferred via MAIN_EVENT_PLAYBACK_DRAINED once the playback queue drains.
-    if (GetDeviceState() != kDeviceStateListening) {
+    if (!protocol_ || GetDeviceState() != kDeviceStateListening) {
         return;
     }
 
@@ -1290,7 +1382,29 @@ void Application::Schedule(std::function<void()>&& callback) {
     xEventGroupSetBits(event_group_, MAIN_EVENT_SCHEDULE);
 }
 
+// Only unconfirmed UDP frames age out. Once start arrives, keep the FIFO
+// intact while the main task prepares the decoder.
+void Application::PruneTtsLocked(int64_t now) {
+    while (!pending_tts_packets_.empty() &&
+           now - pending_tts_packets_.front().received_us >= tts_window_us_) {
+        pending_tts_packets_.pop_front();
+    }
+    if (pending_tts_packets_.empty()) {
+        tts_overflow_logged_ = false;
+    }
+}
+
+void Application::CancelTts() {
+    std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
+    // Preserve a queued stop for this utterance. Only a new start supersedes it.
+    tts_start_pending_ = false;
+    tts_accepting_ = false;
+    tts_ignore_until_us_ = esp_timer_get_time() + tts_guard_us_;
+    pending_tts_packets_.clear();
+}
+
 void Application::AbortSpeaking(AbortReason reason) {
+    CancelTts();
     ESP_LOGI(TAG, "Abort speaking");
     aborted_ = true;
     if (protocol_) {
@@ -1486,7 +1600,14 @@ void Application::ResetProtocol() {
         if (protocol_ && protocol_->IsAudioChannelOpened()) {
             protocol_->CloseAudioChannel();
         }
-        // Reset protocol
         protocol_.reset();
+        CancelTts();
+        // A closed channel may not emit a close callback. A delayed playback
+        // drain or queued TTS stop must not resume listening on a dead session.
+        pending_listening_start_ = false;
+        const auto state = GetDeviceState();
+        if (state == kDeviceStateSpeaking || state == kDeviceStateListening) {
+            SetDeviceState(kDeviceStateIdle);
+        }
     });
 }
