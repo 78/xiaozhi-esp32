@@ -3,10 +3,7 @@
     "target": "esp32s3",
     "builds": [
         {
-            "name": "ostb-2st-wifi-double-mic-en",
-            "sdkconfig_append": [
-                "CONFIG_LANGUAGE_EN_US=y"
-            ]
+            "name": "ostb-2st-wifi-double-mic-en"
         }
     ]
 }

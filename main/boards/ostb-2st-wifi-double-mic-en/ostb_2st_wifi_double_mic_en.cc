@@ -207,8 +207,8 @@ public:
         InitializeCodecI2c();
         InitializePowerSaveTimer();
         InitializePowerManager();
-        InitializeButtons();
         InitializeDisplay();
+        InitializeButtons();
         GetBacklight()->RestoreBrightness();
     }
 
