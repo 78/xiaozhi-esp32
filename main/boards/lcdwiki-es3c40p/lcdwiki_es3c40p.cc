@@ -128,8 +128,6 @@ private:
         lvgl_port_add_touch(&touch_cfg);
     }
 
-    }
-
     void InitializeButtons() {
         boot_button_.OnClick([this]() {
             if (power_save_timer_) {
