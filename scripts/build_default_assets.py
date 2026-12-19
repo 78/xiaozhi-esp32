@@ -1100,7 +1100,7 @@ def main():
     if not wakenet_model_paths and not multinet_model_paths and not text_font_path and not emoji_collection_path and not extra_files_path and not multinet_model_info:
         print("Warning: No assets to build (no SR models, text font, emoji collection, extra files, or custom wake word)")
         # Create an empty assets.bin file
-        os.makedirs(os.path.dirname(args.output), exist_ok=True)
+        os.makedirs(os.path.dirname(args.output) or '.', exist_ok=True)
         with open(args.output, 'wb') as f:
             pass  # Create empty file
         print(f"Created empty assets.bin: {args.output}")
