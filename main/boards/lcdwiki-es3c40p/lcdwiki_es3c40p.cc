@@ -13,6 +13,7 @@
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_st7796.h>
 #include <esp_lcd_touch_ft5x06.h>
+#include <esp_lvgl_port.h>
 
 #define TAG "LcdwikiEs3c40p"
 
@@ -120,6 +121,13 @@ private:
         tp_io_config.scl_speed_hz = 400000;
         ESP_ERROR_CHECK(esp_lcd_new_panel_io_i2c(i2c_bus_, &tp_io_config, &tp_io_handle));
         ESP_ERROR_CHECK(esp_lcd_touch_new_i2c_ft5x06(tp_io_handle, &tp_cfg, &tp));
+        const lvgl_port_touch_cfg_t touch_cfg = {
+            .disp = lv_display_get_default(),
+            .handle = tp,
+        };
+        lvgl_port_add_touch(&touch_cfg);
+    }
+
     }
 
     void InitializeButtons() {
