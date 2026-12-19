@@ -1,6 +1,7 @@
 {
     "type": "lcdwiki-es3c40p",
     "target": "esp32s3",
+    "language": "vi-VN",
     "builds": [
         {
             "name": "lcdwiki-es3c40p",
