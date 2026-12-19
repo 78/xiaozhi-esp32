@@ -72,6 +72,7 @@ struct Application {
     void ConfigureWakeWordForListening(){}
     void StopNotification(){}
     void ResetProtocol();
+    void tick(){ @tick }
     void listening_event(){ @listening }
     void playback_drained(){ @drained }
     int device_state_=kDeviceStateListening, listening_mode_=0;
@@ -112,6 +113,7 @@ struct Application {
         @json
     }
 };
+@prune
 @cancel
 @reset
 @listen_start
@@ -210,6 +212,79 @@ int main(){
     b.json("stop"); b.drain();
     now_us+=1000000; proto.send(95); b.json("start"); b.json("start"); b.drain();
     assert((frames==std::vector<int>{2,3}));
+
+    // A stop queued before the main task runs must invalidate pre-start UDP now.
+    Application stale;
+    stale.setup();
+    proto.send(80); stale.json("stop"); stale.json("start"); stale.drain();
+    assert((stale.audio_service_.frames==std::vector<int>{2,3}));
+
+    // Expire individual packets exactly at the age limit, not the entire FIFO.
+    for(int delay:{899999,900000,900001}){
+        Application edge;
+        edge.setup();
+        proto.send(41); now_us+=840000; proto.send(42); now_us+=delay-840000;
+        edge.json("start"); edge.drain();
+        const auto expected=delay<900000 ? std::vector<int>{41,42,2,3} : std::vector<int>{42,2,3};
+        assert(edge.audio_service_.frames==expected);
+    }
+    // A tick must not discard recent frames, or expire confirmed audio
+    // when the main task is delayed after start.
+    Application ticking;
+    ticking.setup();
+    proto.send(51); now_us+=840000; proto.send(52); now_us+=60000;
+    ticking.tick();
+    assert(ticking.pending_tts_packets_.size()==1);
+    ticking.json("start"); proto.send(53); now_us+=1000000;
+    ticking.tick(); ticking.drain();
+    assert((ticking.audio_service_.frames==std::vector<int>{52,53,2,3}));
+
+    Application burst;
+    burst.setup();
+    for(int i=0;i<30;++i){proto.send(100+i); now_us+=60000;}
+    burst.json("start"); burst.drain();
+    std::vector<int> recent;
+    for(int i=116;i<130;++i) recent.push_back(i);
+    recent.insert(recent.end(),{2,3});
+    assert(burst.audio_service_.frames==recent);
+
+    // The guard needs a quiet gap. A confirmed start bypasses it immediately.
+    for(int gap:{499999,500000,500001}){
+        Application guard;
+        guard.setup();
+        guard.json("stop"); guard.drain();
+        now_us+=gap; proto.send(70);
+        guard.json("start"); proto.send(71); guard.drain();
+        const auto expected=gap<500000 ? std::vector<int>{71,2,3} : std::vector<int>{70,71,2,3};
+        assert(guard.audio_service_.frames==expected);
+    }
+    // A delayed main task must not re-arm a guard that already elapsed.
+    Application delayed;
+    delayed.setup();
+    proto.send(90); delayed.json("stop");
+    now_us+=500000; proto.send(91); delayed.drain();
+    delayed.json("start"); delayed.drain();
+    assert((delayed.audio_service_.frames==std::vector<int>{91,2,3}));
+
+    Application tail;
+    tail.setup();
+    tail.json("stop"); tail.drain();
+    now_us+=450000; proto.send(81);
+    now_us+=450000; proto.send(82);
+    now_us+=500000; proto.send(83);
+    tail.json("start"); tail.drain();
+    assert((tail.audio_service_.frames==std::vector<int>{83,2,3}));
+    // Expiration releases a slot even when the FIFO was full.
+    Application slots;
+    slots.setup();
+    proto.send(40); now_us+=100000;
+    for(int i=1;i<MAX_DECODE_PACKETS_IN_QUEUE;++i) proto.send(40+i);
+    now_us+=800000; proto.send(60);
+    assert(slots.pending_tts_packets_.size()==MAX_DECODE_PACKETS_IN_QUEUE);
+    assert(slots.pending_tts_packets_.front().packet->id==41);
+    assert(slots.pending_tts_packets_.back().packet->id==60);
+    slots.CancelTts();
+
     Application idle;
     idle.setup();
     idle.device_state_=kDeviceStateIdle;
@@ -239,11 +314,14 @@ int main(){
         speaking = handler.split('case kDeviceStateSpeaking:')[1].split('break;')[0]
         code = code.replace('@state_event', 'a.audio_service_.ResetDecoder();'
                             if 'audio_service_.ResetDecoder();' in speaking else '')
+        tick = block(cc, 'if (bits & MAIN_EVENT_CLOCK_TICK)')
+        code = code.replace('@tick', block(tick, 'if (!tts_start_pending_ &&'))
         code = code.replace('@listening', block(handler, 'if (play_popup_on_listening_ ||'))
         code = code.replace('@drained', block(cc, 'if (pending_listening_start_ &&'))
-        code = code.replace('@members', '\n'.join(
-            line for line in header.splitlines()
-            if 'tts_' in line or 'void CancelTts();' in line))
+        members = header[header.index('    std::mutex tts_buffer_mutex_'):
+                         header.index('    void CancelTts();') + len('    void CancelTts();')]
+        code = code.replace('@members', members)
+        code = code.replace('@prune', block(cc, 'void Application::PruneTtsLocked('))
         code = code.replace('@audio', block(cc, 'protocol_->OnIncomingAudio(') + ');')
         tts = block(cc, 'if (strcmp(type->valuestring, "tts")')
         start = 'if (strcmp(state->valuestring, "start")'

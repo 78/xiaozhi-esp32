@@ -300,9 +300,8 @@ void Application::Run() {
             clock_ticks_++;
             {
                 std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
-                if (tts_expires_us_ && esp_timer_get_time() >= tts_expires_us_) {
-                    pending_tts_packets_.clear();
-                    tts_expires_us_ = 0;
+                if (!tts_start_pending_ && !pending_tts_packets_.empty()) {
+                    PruneTtsLocked(esp_timer_get_time());
                 }
             }
             auto display = Board::GetInstance().GetDisplay();
@@ -606,25 +605,22 @@ void Application::InitializeProtocol() {
             audio_service_.PushPacketToDecodeQueue(std::move(packet));
             return;
         }
+        int64_t received_us = 0;
         if (!tts_start_pending_) {
             // UDP may beat MQTT start. Only retain a recent burst while listening.
             if (!use_udp || tts_accepting_ || GetDeviceState() != kDeviceStateListening) {
                 return;
             }
-            const auto now = esp_timer_get_time();
-            if (now < tts_ignore_until_us_) {
+            received_us = esp_timer_get_time();
+            if (received_us < tts_ignore_until_us_) {
                 // Wait for a quiet gap after the previous stream's tail.
-                tts_ignore_until_us_ = now + tts_guard_us_;
+                tts_ignore_until_us_ = received_us + tts_guard_us_;
                 return;
             }
-            if (now >= tts_expires_us_) {
-                pending_tts_packets_.clear();
-                tts_expires_us_ = now + tts_window_us_;
-                tts_overflow_logged_ = false;
-            }
+            PruneTtsLocked(received_us);
         }
         if (pending_tts_packets_.size() < MAX_DECODE_PACKETS_IN_QUEUE) {
-            pending_tts_packets_.push_back(std::move(packet));
+            pending_tts_packets_.push_back({received_us, std::move(packet)});
         } else if (!tts_overflow_logged_) {
             tts_overflow_logged_ = true;
             lock.unlock();
@@ -703,13 +699,13 @@ void Application::InitializeProtocol() {
                     std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
                     epoch = ++tts_epoch_;
                     tts_accepting_ = false;
-                    tts_start_pending_ = true;
-                    if (esp_timer_get_time() >= tts_expires_us_ ||
-                        GetDeviceState() != kDeviceStateListening) {
+                    if (tts_start_pending_ || GetDeviceState() != kDeviceStateListening) {
                         pending_tts_packets_.clear();
                         tts_overflow_logged_ = false;
+                    } else {
+                        PruneTtsLocked(esp_timer_get_time());
                     }
-                    tts_expires_us_ = 0;
+                    tts_start_pending_ = true;
                 }
                 Schedule([this, epoch]() {
                     {
@@ -740,8 +736,8 @@ void Application::InitializeProtocol() {
                     tts_accepting_ = GetDeviceState() == kDeviceStateSpeaking;
                     if (tts_accepting_) {
                         // The default enqueue is nonblocking. Serialize it with live audio.
-                        for (auto& packet : pending_tts_packets_) {
-                            audio_service_.PushPacketToDecodeQueue(std::move(packet));
+                        for (auto& entry : pending_tts_packets_) {
+                            audio_service_.PushPacketToDecodeQueue(std::move(entry.packet));
                         }
                     }
                     pending_tts_packets_.clear();
@@ -751,6 +747,14 @@ void Application::InitializeProtocol() {
                 {
                     std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
                     epoch = tts_epoch_;
+                    // Already listening without a confirmed start: invalidate stray UDP now.
+                    // A deferred stop could either lose to the next start or erase fresh frames.
+                    if (!tts_start_pending_ && !tts_accepting_ &&
+                        GetDeviceState() == kDeviceStateListening) {
+                        pending_tts_packets_.clear();
+                        tts_ignore_until_us_ = esp_timer_get_time() + tts_guard_us_;
+                        return;
+                    }
                 }
                 Schedule([this, epoch]() {
                     {
@@ -759,7 +763,6 @@ void Application::InitializeProtocol() {
                             return;
                         }
                         tts_accepting_ = false;
-                        tts_expires_us_ = 0;
                         pending_tts_packets_.clear();
                         tts_ignore_until_us_ = esp_timer_get_time() + tts_guard_us_;
                     }
@@ -1379,12 +1382,23 @@ void Application::Schedule(std::function<void()>&& callback) {
     xEventGroupSetBits(event_group_, MAIN_EVENT_SCHEDULE);
 }
 
+// Only unconfirmed UDP frames age out. Once start arrives, keep the FIFO
+// intact while the main task prepares the decoder.
+void Application::PruneTtsLocked(int64_t now) {
+    while (!pending_tts_packets_.empty() &&
+           now - pending_tts_packets_.front().received_us >= tts_window_us_) {
+        pending_tts_packets_.pop_front();
+    }
+    if (pending_tts_packets_.empty()) {
+        tts_overflow_logged_ = false;
+    }
+}
+
 void Application::CancelTts() {
     std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
     // Preserve a queued stop for this utterance. Only a new start supersedes it.
     tts_start_pending_ = false;
     tts_accepting_ = false;
-    tts_expires_us_ = 0;
     tts_ignore_until_us_ = esp_timer_get_time() + tts_guard_us_;
     pending_tts_packets_.clear();
 }
