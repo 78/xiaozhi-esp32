@@ -126,6 +126,13 @@ private:
             .handle = tp,
         };
         lvgl_port_add_touch(&touch_cfg);
+        lv_obj_add_event_cb(lv_screen_active(), [](lv_event_t* e) {
+            auto& app = Application::GetInstance();
+            if (app.GetDeviceState() == kDeviceStateStarting) {
+                return;
+            }
+            app.ToggleChatState();
+        }, LV_EVENT_CLICKED, nullptr);
     }
 
     void InitializeButtons() {
