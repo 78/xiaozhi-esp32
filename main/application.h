@@ -159,20 +159,14 @@ private:
     bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
     // Serialize incoming audio with the main task during decoder startup.
     std::mutex tts_buffer_mutex_;
-    struct PendingTtsPacket {
-        int64_t received_us;
-        std::unique_ptr<AudioStreamPacket> packet;
-    };
-    std::deque<PendingTtsPacket> pending_tts_packets_;
-    // MQTT control and UDP audio have no shared utterance ID.
-    static constexpr int64_t tts_guard_us_ = 500000;
-    static constexpr int64_t tts_window_us_ = 900000;
-    int64_t tts_ignore_until_us_ = 0;
+    static constexpr size_t kTtsStartupFrames = 8;
+    std::vector<std::unique_ptr<AudioStreamPacket>> pending_tts_packets_;
     uint32_t tts_epoch_ = 0;
     bool tts_start_pending_ = false;
     bool tts_overflow_logged_ = false;
     bool tts_accepting_ = false;
-    void PruneTtsLocked(int64_t now);
+    uint32_t BeginTts();
+    void ClearTtsBufferLocked();
     void CancelTts();
 
     int clock_ticks_ = 0;
