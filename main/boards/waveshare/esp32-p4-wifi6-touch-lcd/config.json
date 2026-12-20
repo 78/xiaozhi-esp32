@@ -246,6 +246,7 @@
             "name": "esp32-p4x-wifi6-touch-lcd-8",
             "legacy_names": ["esp32-p4-wifi6-touch-lcd-8-p4x"],
             "sdkconfig_append": [
+	            "CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM=y",
                 "CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0",
                 "CONFIG_BOOTLOADER_CACHE_32BIT_ADDR_QUAD_FLASH=y",
                 "CONFIG_BOARD_TYPE_WAVESHARE_ESP32_P4_WIFI6_TOUCH_LCD_8=y",
