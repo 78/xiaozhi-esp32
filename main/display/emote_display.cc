@@ -227,6 +227,10 @@ void EmoteDisplay::SetStatus(const char* const status) {
             emote_set_event_msg(emote_handle_, EMOTE_MGR_EVT_SPEAK, NULL);
         } else if (std::strcmp(status, Lang::Strings::ERROR) == 0) {
             emote_set_event_msg(emote_handle_, EMOTE_MGR_EVT_SET, NULL);
+        } else {
+            // Surface board/feature status text (e.g. audio-test countdown, network
+            // setup) that has no dedicated emote state, instead of dropping it.
+            emote_set_event_msg(emote_handle_, EMOTE_MGR_EVT_SYS, status);
         }
     }
 }

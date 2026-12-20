@@ -9,6 +9,7 @@
 #include "wifi_board.h"
 
 #include <driver/i2c_master.h>
+#include <driver/rtc_io.h>
 #include <driver/spi_common.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_vendor.h>
@@ -57,6 +58,18 @@ private:
         power_save_timer_->OnShutdownRequest([this]() {
             ESP_LOGI(TAG, "Shutting down");
             esp_lcd_panel_disp_on_off(panel, false);  // 关闭显示
+            // The BOOT button (GPIO0, active low) is the only wake-capable
+            // control: without a wake source the device could only come back
+            // on a power cycle.
+            rtc_gpio_pullup_en(BOOT_BUTTON_GPIO);
+            rtc_gpio_pulldown_dis(BOOT_BUTTON_GPIO);
+            esp_err_t err =
+                esp_sleep_enable_ext1_wakeup(1ULL << BOOT_BUTTON_GPIO, ESP_EXT1_WAKEUP_ANY_LOW);
+            if (err != ESP_OK) {
+                ESP_LOGE(TAG, "GPIO wakeup failed (%s), not sleeping", esp_err_to_name(err));
+                esp_lcd_panel_disp_on_off(panel, true);
+                return;
+            }
             esp_deep_sleep_start();
         });
         power_save_timer_->SetEnabled(true);

@@ -9,7 +9,7 @@ dependencies:
   espressif/esp_lcd_ili9341: ^2.1.0
   espressif/esp_lcd_gc9a01: ~2.0.4
   espressif/esp_lcd_st77916: ^2.0.2
-  espressif/esp_lcd_axs15231b: ^2.1.0
+  espressif/esp_lcd_axs15231b: ^2.1.1~1
 
   espressif/esp_lcd_st7701:
     version: ^2.0.2~2
@@ -34,7 +34,7 @@ dependencies:
     rules:
     - if: target not in [esp32]
   78/uart-eth-modem:
-    version: ~0.7.1
+    version: ~0.7.2
     rules:
     - if: target not in [esp32]
   78/xiaozhi-fonts: ~2.0.0
@@ -64,30 +64,30 @@ dependencies:
       version: ^2.5.0
 
   espressif/esp_image_effects:
-    version: ^1.1.0
+    version: ^1.2.2
     rules:
     - if: target not in [esp32]
   espressif/esp_lcd_st77922: ^2.0.2
   espressif/esp_lcd_touch_ft5x06: ^1.1.1
-  espressif/esp_lcd_touch_gt911: ^1.2.1
+  espressif/esp_lcd_touch_gt911: ^1.2.2
   espressif/esp_lcd_touch_gt1151: ^1.1.1
   waveshare/esp_lcd_touch_cst9217: ^1.0.3
   espressif/esp_lcd_touch_cst9220:
-    version: ^0.1
+    version: ^0.1.2
     rules:
     - if: target in [esp32s31]
   espressif/esp_lcd_touch_cst816s: ^1.1.2
   espressif/esp_lcd_touch:
     version: ^1.2.1
     rules:
-    - if: target == esp32s3 && $CONFIG{BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_RLCD_4_2C} == True
+    - if: target == esp32s3 && ($CONFIG{BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_RLCD_4_2B} == True || $CONFIG{BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_RLCD_4_2C} == True)
   waveshare/esp_lcd_touch_cst3530:
     version: ^1.0.0
     rules:
     # Nest OR expressions so Component Manager also evaluates the C6 branch.
     - if: target in [esp32p4] || ((target == esp32c5 && $CONFIG{BOARD_TYPE_WAVESHARE_ESP32_C5_TOUCH_LCD_2_8} == True) || (target == esp32c6 && $CONFIG{BOARD_TYPE_WAVESHARE_ESP32_C6_TOUCH_LCD_2_8} == True))
   lvgl/lvgl: ~9.5.0
-  esp_lvgl_port: ~2.9.0
+  esp_lvgl_port: ~2.9.3
   espressif/esp_io_expander_tca95xx_16bit: ^2.0.2
   espressif2022/image_player: ^1.1.1
   espressif2022/esp_emote_expression: ^1.0.2
@@ -131,7 +131,7 @@ dependencies:
     rules:
     - if: target in [esp32h2, esp32p4]
   espressif/esp_wifi_remote:
-    version: ^1.6.4
+    version: ^1.6.5
     rules:
     - if: target in [esp32p4]
   espfriends/servo_dog_ctrl:
