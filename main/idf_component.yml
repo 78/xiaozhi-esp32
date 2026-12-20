@@ -80,7 +80,7 @@ dependencies:
   espressif/esp_lcd_touch:
     version: ^1.2.1
     rules:
-    - if: target == esp32s3 && $CONFIG{BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_RLCD_4_2B} == True
+    - if: target == esp32s3 && ($CONFIG{BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_RLCD_4_2B} == True || $CONFIG{BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_RLCD_4_2C} == True)
   waveshare/esp_lcd_touch_cst3530:
     version: ^1.0.0
     rules:
