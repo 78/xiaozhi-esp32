@@ -187,6 +187,9 @@ choice BOARD_TYPE
     config BOARD_TYPE_CHD_ESP32S3_EYE
         bool "CHD ESP32-S3-EYE (虫洞)"
         depends on IDF_TARGET_ESP32S3
+    config BOARD_TYPE_CHERRY_AI_DD_ST7789
+        bool "CherryAI-DD ST7789 (ESP32-S3-LCD-EV-Board v1.5 + ST7789)"
+        depends on IDF_TARGET_ESP32S3
     config BOARD_TYPE_CYBERAI_VOCAT_V2_0
         bool "Cyberai-Vocat-V2.0"
         depends on IDF_TARGET_ESP32S3
