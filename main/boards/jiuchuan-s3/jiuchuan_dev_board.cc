@@ -119,7 +119,7 @@ private:
             }
         }
         #endif
-        //一分钟进入浅睡眠，5分钟进入深睡眠关机
+        // 空闲 5 分钟进入浅睡眠（关屏、降背光）；第三个参数 -1 表示不自动关机（关机由长按电源键触发）
         power_save_timer_ = new PowerSaveTimer(-1, (60*5), -1);
         // power_save_timer_ = new PowerSaveTimer(-1, 6, 10);//test
         power_save_timer_->OnEnterSleepMode([this]() {
