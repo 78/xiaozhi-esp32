@@ -1384,7 +1384,7 @@ class BuildOptionTests(unittest.TestCase):
                         )
                         source = "\n".join(f"#define {line.split('=')[0]} 1"
                                            for line in fragment if line.endswith("=y"))
-                        if variant["board"] == "wk-esp32s3-dev":
+                        if variant["board"] == "wksmart/wk-esp32s3-dev":
                             # The WK display family is a separate Kconfig choice
                             # whose default is OLED, before the panel selection.
                             source += "\n#define CONFIG_WK_ESP32S3_DEV_DISPLAY_OLED 1"
