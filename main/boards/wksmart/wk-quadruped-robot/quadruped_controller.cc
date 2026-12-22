@@ -143,7 +143,7 @@ private:
         auto* controller = static_cast<QuadrupedController*>(context);
         char line[1024]{};
         std::size_t length = 0;
-        uint8_t buffer[512]{};
+        uint8_t buffer[256]{};
         while (true) {
             const int received = uart_read_bytes(UART_NUM_0, buffer, sizeof(buffer), pdMS_TO_TICKS(10));
            // 读取异常可能立即返回，避免持续重试、刷屏和占用 CPU。
