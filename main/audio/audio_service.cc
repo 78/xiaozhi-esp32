@@ -506,7 +506,13 @@ void AudioService::OpusCodecTask() {
                         bool testing_queue_full = false;
                         {
                             std::lock_guard<std::mutex> lock2(audio_queue_mutex_);
-                            testing_queue_full = !audio_testing_queue_.push_back(std::move(packet));
+                            /* A frame still being encoded when testing stops must not land
+                             * in the queue after EnableAudioTesting(false) has swapped it
+                             * out, or it would replay at the head of the next session. */
+                            if (xEventGroupGetBits(event_group_) & AS_EVENT_AUDIO_TESTING_RUNNING) {
+                                testing_queue_full =
+                                    !audio_testing_queue_.push_back(std::move(packet));
+                            }
                         }
                         if (testing_queue_full && callbacks_.on_audio_testing_queue_full) {
                             callbacks_.on_audio_testing_queue_full();
@@ -742,6 +748,12 @@ void AudioService::EnableVoiceProcessing(bool enable) {
 void AudioService::EnableAudioTesting(bool enable) {
     ESP_LOGI(TAG, "%s audio testing", enable ? "Enabling" : "Disabling");
     if (enable) {
+        {
+            /* Start every session from an empty queue so nothing from a previous
+             * session can replay first. */
+            std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+            audio_testing_queue_.clear();
+        }
         xEventGroupSetBits(event_group_, AS_EVENT_AUDIO_TESTING_RUNNING);
     } else {
         xEventGroupClearBits(event_group_, AS_EVENT_AUDIO_TESTING_RUNNING);
