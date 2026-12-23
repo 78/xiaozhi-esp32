@@ -24,7 +24,10 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <expected>
 #include <system_error>
 #include <vector>
@@ -260,22 +263,31 @@ NetworkResult<> Ota::CheckVersion() {
         
         if (cJSON_IsNumber(timestamp)) {
             // Set system time. `timestamp` is epoch milliseconds in UTC, which is also what SNTP
-            // yields, so both sources share one basis. Keep the clock in UTC; the local timezone
-            // is applied only when formatting, via TZ.
+            // yields, so both sources share one basis. Keep the clock in UTC and apply the
+            // timezone to local-time formatting via POSIX TZ instead of mutating the epoch.
             struct timeval tv;
             double ts = timestamp->valuedouble;
 
-            // `timezone_offset` is informational only. Adding it here would double-count the
-            // offset that the server already baked into `timestamp`.
-            if (cJSON_IsNumber(timezone_offset)) {
-                ESP_LOGI(TAG, "Server timezone offset: %d minutes",
-                         timezone_offset->valueint);
-            }
-            
             tv.tv_sec = (time_t)(ts / 1000);  // 转换毫秒为秒
             tv.tv_usec = (suseconds_t)((long long)ts % 1000) * 1000;  // 剩余的毫秒转换为微秒
             settimeofday(&tv, NULL);
             has_server_time_ = true;
+
+            if (cJSON_IsNumber(timezone_offset)) {
+                int offset_min = timezone_offset->valueint;
+                ESP_LOGI(TAG, "Server timezone offset: %d minutes", offset_min);
+
+                // POSIX TZ offsets have the opposite sign: UTC+8 (+480 min) -> "UTC-08:00".
+                // Format with hours and minutes so non-whole-hour zones (e.g. +330/+345) work.
+                int abs_min = offset_min < 0 ? -offset_min : offset_min;
+                char tz[24];
+                snprintf(tz, sizeof(tz), "UTC%c%02d:%02d",
+                         offset_min >= 0 ? '-' : '+',
+                         abs_min / 60, abs_min % 60);
+                setenv("TZ", tz, 1);
+                tzset();
+                ESP_LOGI(TAG, "Applied timezone via TZ=%s", tz);
+            }
         }
     } else {
         ESP_LOGW(TAG, "No server_time section found!");
