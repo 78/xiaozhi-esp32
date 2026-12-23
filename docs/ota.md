@@ -209,7 +209,7 @@ A complete response awaiting activation, with no firmware update:
 | Field | Device behavior |
 |---|---|
 | `mqtt` | Uses `endpoint`, `client_id`, `username`, `password`, `publish_topic`, optional numeric `keepalive` (default 240 seconds). Separate `host`/`port` and `subscribe_topic` are not read. |
-| `websocket` | Uses `url`, `token`, optional numeric audio-framing `version` (not MCP version). A nonempty token without spaces gets a `Bearer ` prefix. |
+| `websocket` | Uses `url`, `token`, optional numeric audio-framing `version` (not MCP version). A nonempty token without spaces gets a `Bearer` prefix. |
 | `server_time` | UTC Unix milliseconds plus `timezone_offset` in minutes east of UTC; `480` means UTC+8. Firmware adds the offset once. |
 | `firmware` | Current version and empty URL mean no selected update. |
 | `activation` | Optional binding state, described below; omit for a bound device. |
