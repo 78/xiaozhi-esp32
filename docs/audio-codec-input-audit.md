@@ -228,7 +228,7 @@ Box Lite 的共享参考缓冲及读写位置没有并发保护，采集错误�
 | [waveshare/esp32-touch-lcd-3.5](../main/boards/waveshare/esp32-touch-lcd-3.5/) | `Es8311AudioCodec` → M |
 | [wdmomo/esp32-cgc](../main/boards/wdmomo/esp32-cgc/) | `NoAudioCodecDuplex` → M<br>`NoAudioCodecSimplex` → M |
 | [wdmomo/esp32-cgc-144](../main/boards/wdmomo/esp32-cgc-144/) | `NoAudioCodecSimplex` → M |
-| [wk-esp32s3-dev](../main/boards/wk-esp32s3-dev/) | `NoAudioCodecDuplex` → M<br>`NoAudioCodecSimplex` → M |
+| [wk-esp32s3-dev](../main/boards/wksmart/wk-esp32s3-dev/) | `NoAudioCodecDuplex` → M<br>`NoAudioCodecSimplex` → M |
 | [xmini/c3](../main/boards/xmini/c3/) | `Es8311AudioCodec` → M |
 | [xmini/c3-4g](../main/boards/xmini/c3-4g/) | `Es8311AudioCodec` → M |
 | [xmini/c3-v3](../main/boards/xmini/c3-v3/) | `Es8311AudioCodec` → M |

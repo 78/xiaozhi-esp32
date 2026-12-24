@@ -13,7 +13,7 @@ WK 是维控智能的开发板品牌/板卡系列名称。WK ESP32-S3 Dev Board 
 - 平台: ESP32-S3N16R8
 - 显示屏: 支持常用 LCD 和 OLED 显示屏
 - 音频：板载麦克风和功放
-- 板子所在目录: `main/boards/wk-esp32s3-dev`
+- 板子所在目录: `main/boards/wksmart/wk-esp32s3-dev`
 
 
 # 编译配置命令
