@@ -32,18 +32,26 @@ class AudioTestingQueueTest(unittest.TestCase):
         push = push[push.index('{') + 1:push.rindex('}')]
         code = r"""
 #include <cassert>
+#include <cstdint>
 #include <deque>
 #include <memory>
 #include <mutex>
 #include <functional>
 #define ESP_LOGI(...) ((void)0)
 #define AS_EVENT_AUDIO_TESTING_RUNNING (1 << 0)
+#define AUDIO_TESTING_MIN_DURATION_MS 2000
 typedef unsigned EventBits_t;
 struct EventGroup { EventBits_t bits = 0; };
 typedef EventGroup* EventGroupHandle_t;
+int64_t fake_time_us = 0;
+int64_t esp_timer_get_time() { return fake_time_us; }
 EventBits_t xEventGroupGetBits(EventGroupHandle_t g) { return g->bits; }
 void xEventGroupSetBits(EventGroupHandle_t g, EventBits_t b) { g->bits |= b; }
-void xEventGroupClearBits(EventGroupHandle_t g, EventBits_t b) { g->bits &= ~b; }
+EventBits_t xEventGroupClearBits(EventGroupHandle_t g, EventBits_t b) {
+    EventBits_t prev = g->bits;
+    g->bits &= ~b;
+    return prev;
+}
 struct AudioStreamPacket { int id; };
 template <typename T> struct Queue {
     std::deque<T> items;
@@ -61,6 +69,7 @@ struct AudioService {
     Cv audio_queue_cv_;
     Callbacks callbacks_;
     bool playback_drained_notified_ = true;
+    int64_t audio_testing_start_ms_ = 0;
     Queue<std::unique_ptr<AudioStreamPacket>> audio_testing_queue_, audio_decode_queue_;
     void EnableAudioTesting(bool enable);
     void Encoded(int id) {
@@ -75,6 +84,7 @@ int main() {
     s.EnableAudioTesting(true);
     s.Encoded(1);
     s.Encoded(2);
+    fake_time_us += 3000 * 1000;
     s.EnableAudioTesting(false);
     assert(s.audio_decode_queue_.items.size() == 2 && ids(s.audio_decode_queue_, 0) == 1);
     // A frame that was still being encoded when the session stopped.
@@ -84,6 +94,7 @@ int main() {
     s.audio_testing_queue_.push_back(std::make_unique<AudioStreamPacket>(AudioStreamPacket{98}));
     s.EnableAudioTesting(true);
     s.Encoded(3);
+    fake_time_us += 3000 * 1000;
     s.EnableAudioTesting(false);
     assert(s.audio_decode_queue_.items.size() == 1 && ids(s.audio_decode_queue_, 0) == 3);
     return 0;
