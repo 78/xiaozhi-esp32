@@ -83,12 +83,23 @@ int esp_pm_configure(const esp_pm_config_t* config) {
     pm_min_freq = config->min_freq_mhz;
     return ESP_OK;
 }
+using gpio_num_t = int;
+constexpr gpio_num_t GPIO_NUM_NC = -1;
 bool sleep_allowed = true;
+bool deep_sleep_config = false;
+std::vector<gpio_num_t> deep_sleep_calls;
+// Mirrors the real helper's contract: the web config decides, the timer only
+// calls it when a wake button is wired.
+bool TryPowerOffDeepSleep(gpio_num_t wake_button) {
+    deep_sleep_calls.push_back(wake_button);
+    return deep_sleep_config;
+}
 int dim_minutes = -1, off_minutes = -1;
 struct Settings {
     Settings(const char*, bool) {}
     bool GetBool(const char* key, bool) {
         assert(std::string(key).size() <= 15);  // NVS key limit
+        if (std::string(key) == "deep_sleep") return deep_sleep_config;
         return sleep_allowed;
     }
     int GetInt(const char* key, int fallback) {
@@ -306,6 +317,29 @@ int main(int argc, char** argv) {
     // caller explicitly invokes WakeUp().
     PowerSaveTimer timer(-1, -1, 2);
     int requests = 0;
+    if (test.rfind("deep_sleep", 0) == 0) {
+        PowerSaveTimer sleeping(-1, -1, 2);
+        if (test == "deep_sleep_stage_not_configured") {
+            // No wake button wired: the power-off stage must not try to sleep.
+            sleeping.OnShutdownRequest([&]() { ++requests; });
+        } else {
+            sleeping.SetDeepSleepOnShutdown(0);
+            if (test == "deep_sleep_stage_with_callback") {
+                sleeping.OnShutdownRequest([&]() { ++requests; });
+            }
+        }
+        sleeping.SetEnabled(true);
+        Tick(3);
+        // The board callback still runs when a wake button is not wired.
+        assert(requests == (test == "deep_sleep_stage" ? 0 : 1));
+        const std::vector<gpio_num_t> expected =
+            test == "deep_sleep_stage_not_configured" ? std::vector<gpio_num_t>{}
+                                                      : std::vector<gpio_num_t>{0};
+        assert(deep_sleep_calls == expected);
+        Tick(10);
+        assert(deep_sleep_calls == expected);  // the stage latches
+        return 0;
+    }
     timer.OnShutdownRequest([&]() { ++requests; });
     if (test == "settings_disabled") sleep_allowed = false;
     if (test == "nvs_override") { dim_minutes = 0; off_minutes = 1; }
@@ -390,6 +424,15 @@ int main(int argc, char** argv) {
 
     def test_callback_can_rearm_request(self):
         self.run_case("callback_rearm")
+
+    def test_deep_sleep_stage_sleeps_when_button_wired(self):
+        self.run_case("deep_sleep_stage")
+
+    def test_deep_sleep_stage_runs_after_board_callback(self):
+        self.run_case("deep_sleep_stage_with_callback")
+
+    def test_deep_sleep_stage_skipped_without_button(self):
+        self.run_case("deep_sleep_stage_not_configured")
 
     def test_settings_disable_timer(self):
         self.run_case("settings_disabled")

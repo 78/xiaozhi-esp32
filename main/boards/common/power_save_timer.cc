@@ -1,5 +1,7 @@
 #include "power_save_timer.h"
+
 #include "application.h"
+#include "deep_sleep_power.h"
 #include "settings.h"
 
 #include <esp_log.h>
@@ -98,6 +100,10 @@ void PowerSaveTimer::OnShutdownRequest(std::function<void()> callback) {
     on_shutdown_request_ = callback;
 }
 
+void PowerSaveTimer::SetDeepSleepOnShutdown(gpio_num_t wake_button) {
+    deep_sleep_wake_button_ = wake_button;
+}
+
 void PowerSaveTimer::PowerSaveCheck() {
     // Pick up sleep timer changes saved through the web config without a reboot.
     ApplySettings();
@@ -152,10 +158,16 @@ void PowerSaveTimer::PowerSaveCheck() {
         }
     }
     // Latch before invoking the callback so it can rearm the request with WakeUp().
-    if (seconds_to_shutdown_ != -1 && ticks_ >= seconds_to_shutdown_ && on_shutdown_request_ &&
-        !shutdown_requested_) {
+    if (seconds_to_shutdown_ != -1 && ticks_ >= seconds_to_shutdown_ && !shutdown_requested_) {
         shutdown_requested_ = true;
-        on_shutdown_request_();
+        if (on_shutdown_request_) {
+            on_shutdown_request_();
+        }
+        if (deep_sleep_wake_button_ != GPIO_NUM_NC) {
+            // Wakes only on the button when the web config enables "deep_sleep";
+            // stays in the board's shutdown state otherwise.
+            TryPowerOffDeepSleep(deep_sleep_wake_button_);
+        }
     }
 }
 

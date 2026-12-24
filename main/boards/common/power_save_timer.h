@@ -2,6 +2,7 @@
 
 #include <functional>
 
+#include <driver/gpio.h>
 #include <esp_pm.h>
 #include <esp_timer.h>
 
@@ -20,6 +21,11 @@ public:
     // sleep mode rearms the request. A callback that declines a request must own
     // any retry or explicitly start a new idle cycle; returning does not retry.
     void OnShutdownRequest(std::function<void()> callback);
+    // Opt-in power-off stage: after the shutdown request callback, try to enter
+    // real deep sleep woken by `wake_button` (typically the BOOT button) when
+    // the web config enables "deep_sleep". Off by default — boards that never
+    // call this keep their own shutdown behavior.
+    void SetDeepSleepOnShutdown(gpio_num_t wake_button);
     // Reset the idle countdown and shutdown request, and exit sleep mode if active.
     void WakeUp();
 
@@ -39,6 +45,7 @@ private:
     int default_seconds_to_shutdown_;
     int seconds_to_sleep_;
     int seconds_to_shutdown_;
+    gpio_num_t deep_sleep_wake_button_ = GPIO_NUM_NC;
 
     std::function<void()> on_enter_sleep_mode_;
     std::function<void()> on_exit_sleep_mode_;
