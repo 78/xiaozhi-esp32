@@ -1,6 +1,6 @@
 # WK ESP32-S3 四足机器人
 
-这是一个在小智AI语音交互的基础上增加八舵机的四足机器人,机身采用激关切割木板方式拼接。小智服务端通过设备 MCP 工具下发动作，动作由独立 FreeRTOS 任务执行，不阻塞音频任务。
+这是一个在小智AI语音交互的基础上增加八舵机的四足机器人，机身采用激光切割木板方式拼接。小智服务端通过设备 MCP 工具下发动作，动作由独立 FreeRTOS 任务执行，不阻塞音频任务。
 
 ![本地路径](image.png "3D示意图")
 
@@ -8,7 +8,7 @@
 
 ## 产品链接
 
-[维控智能四足机器人](https://item.taobao.com/item.htm?id=1110380472545&last_time=1797932583&mi_id=00001OOghBuT7rGVlG39WfovhjOOVzqrZi9iWpYRQSi0pvU&scm=1007.13982.82927.0&spm=tbpc.mytb_footmark.item.goods&upStreamPrice=25800&skuId=6334495450652)
+[维控智能四足机器人](https://item.taobao.com/item.htm?id=1110380472545)
 
 ## 引脚
 
@@ -27,7 +27,7 @@
 | 麦克风 WS / SCK / DIN | 40 / 42 / 41 |
 | 扬声器 DOUT / BCLK / LRCK | 21 / 47 / 48 |
 
-八路舵机使用 ESP32-S3 全部 LEDC 通道，因此 LCD 背光只做 GPIO 开关，不支持亮度调节。
+板卡固定使用 ST7789 240×320 屏幕。八路舵机占用 ESP32-S3 的全部 LEDC 通道，LCD 背光由 GPIO 控制开关。
 
 ## 语音动作
 
@@ -53,7 +53,7 @@
 正在播放普通动作时不能开始上传；上传完成后可直接说“播放动作 bainian”，或者说“播放
 拜年动作”，由小智先读取动作列表再调用 `self.spider.play_custom_action`。
 
-如果动作编号已存在，重新下载会覆盖原动作；下载中途关闭串口时重新发送完整动作即可。
+下载中途断开时，等待串口空闲后重新连接，再从 `@QACT BEGIN` 发送完整动作。新的 `BEGIN` 会清除未完成的上传。如果动作编号已存在，收到 `OK END` 后才会替换原动作。
 [上位机下载](https://github.com/Father001/ESP32S3_Quadruped_Motion_Editor)
 
 
@@ -69,7 +69,7 @@ cd xiaozhi-esp32
 **配置编译目标为 ESP32S3**
 
 ```bash
-idf.py set-target esp32S3
+idf.py set-target esp32s3
 ```
 
 **打开 menuconfig：**

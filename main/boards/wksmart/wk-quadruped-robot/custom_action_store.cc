@@ -203,17 +203,17 @@ bool CustomActionStore::SaveLocked(
 
     return true;
 }
+
 std::string CustomActionStore::BeginUpload(const std::string& action_id, std::size_t frame_count) {
     std::lock_guard<std::mutex> lock(Mutex_);
-     if (!StorageReady_) {
+    if (!StorageReady_) {
         return "ERR STORAGE\n";
-    }
-    if (UploadActive_) {
-        return "ERR BUSY\n";
     }
     if (!IsValidActionId(action_id) || frame_count == 0 || frame_count > CUSTOM_ACTION_MAX_FRAMES) {
         return "ERR ACTION\n";
     }
+
+    // 有效的 BEGIN 替换未完成的上传，已保存的动作仍由 END 更新。
     std::memset(&Pending_, 0, sizeof(Pending_));
     Pending_.Valid = 1;
     if (!CopyText(Pending_.Id, sizeof(Pending_.Id), action_id)) {

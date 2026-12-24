@@ -51,9 +51,7 @@
 #define DISPLAY_RST_PIN GPIO_NUM_7
 #define DISPLAY_CS_PIN GPIO_NUM_17
 
-// WK ESP32S3 DEV 使用 LCD
-#ifdef CONFIG_LCD_ST7789_240X320
-#define LCD_TYPE_ST7789_SERIAL
+// 四足机器人固定使用 ST7789 240×320，交换 X/Y 后横屏显示。
 #define DISPLAY_WIDTH 320
 #define DISPLAY_HEIGHT 240
 #define DISPLAY_MIRROR_X false
@@ -65,9 +63,6 @@
 #define DISPLAY_OFFSET_Y 0
 #define DISPLAY_BACKLIGHT_OUTPUT_INVERT false
 #define DISPLAY_SPI_MODE 0
-#endif
-
-
 
 // A MCP Test: Control a lamp
 #define LAMP_GPIO GPIO_NUM_NC

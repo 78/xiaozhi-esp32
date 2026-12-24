@@ -1,21 +1,17 @@
 #include <driver/gpio.h>
-#include <driver/i2c_master.h>
 #include <driver/spi_common.h>
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_vendor.h>
 #include <esp_log.h>
-#include <wifi_station.h>
+
 #include "application.h"
 #include "assets/lang_config.h"
 #include "button.h"
 #include "codecs/no_audio_codec.h"
 #include "config.h"
 #include "display/lcd_display.h"
-#include "display/oled_display.h"
 #include "led/single_led.h"
-#include "mcp_server.h"
-#include "system_reset.h"
 #include "wifi_board.h"
 
 #define TAG "wkQuadrupedRobot"
@@ -25,9 +21,7 @@ extern void InitializeQuadrupedController();
 class wkQuadrupedRobot : public WifiBoard {
 private:
     Button boot_button_;
-    // LcdDisplay* display_;
     Display* display_ = nullptr;
-    i2c_master_bus_handle_t display_i2c_bus_;
     esp_lcd_panel_io_handle_t panel_io_ = nullptr;
     esp_lcd_panel_handle_t panel_ = nullptr;
     Button volume_up_button_;
@@ -67,22 +61,7 @@ private:
         panel_config.rgb_ele_order = DISPLAY_RGB_ORDER;
         panel_config.bits_per_pixel = 16;
 
-#if defined(LCD_TYPE_ILI9341_SERIAL)
-        ESP_ERROR_CHECK(esp_lcd_new_panel_ili9341(panel_io_, &panel_config, &panel_));
-#elif defined(LCD_TYPE_ILI9486_SERIAL)
-        ESP_ERROR_CHECK(esp_lcd_new_panel_ili9486(panel_io_, &panel_config, &panel_));
-#elif defined(LCD_TYPE_NV3030B_SERIAL)
-        ESP_ERROR_CHECK(esp_lcd_new_panel_nv3030b(panel_io_, &panel_config, &panel_));
-#elif defined(LCD_TYPE_GC9A01_SERIAL)
-        gc9a01_vendor_config_t gc9107_vendor_config = {
-            .init_cmds = gc9107_lcd_init_cmds,
-            .init_cmds_size = sizeof(gc9107_lcd_init_cmds) / sizeof(gc9a01_lcd_init_cmd_t),
-        };
-        panel_config.vendor_config = &gc9107_vendor_config;
-        ESP_ERROR_CHECK(esp_lcd_new_panel_gc9a01(panel_io_, &panel_config, &panel_));
-#else
         ESP_ERROR_CHECK(esp_lcd_new_panel_st7789(panel_io_, &panel_config, &panel_));
-#endif
 
         ESP_ERROR_CHECK(esp_lcd_panel_reset(panel_));
         ESP_ERROR_CHECK(esp_lcd_panel_init(panel_));

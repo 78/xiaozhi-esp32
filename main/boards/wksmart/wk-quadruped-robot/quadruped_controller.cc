@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <string>
@@ -145,12 +146,20 @@ private:
         std::size_t length = 0;
         uint8_t buffer[256]{};
         while (true) {
-            const int received = uart_read_bytes(UART_NUM_0, buffer, sizeof(buffer), pdMS_TO_TICKS(10));
-           // 读取异常可能立即返回，避免持续重试、刷屏和占用 CPU。
-            if (received < 0) {
+            // 空闲时等待首字节，之后立即读取已到达的数据，避免延迟逐行应答。
+            const int first = uart_read_bytes(UART_NUM_0, buffer, 1, pdMS_TO_TICKS(100));
+            if (first < 0) {
                 vTaskDelay(pdMS_TO_TICKS(100));
                 continue;
             }
+            if (first == 0) {
+                // 空闲超时后丢弃断传留下的半行。
+                length = 0;
+                continue;
+            }
+
+            const int remaining = uart_read_bytes(UART_NUM_0, buffer + 1, sizeof(buffer) - 1, 0);
+            const int received = 1 + std::max(remaining, 0);
             for (int index = 0; index < received; ++index) {
                 const char value = static_cast<char>(buffer[index]);
                 if (value == '\n') {
