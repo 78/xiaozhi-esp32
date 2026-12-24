@@ -389,17 +389,21 @@ constexpr Translation kTavilyTranslations[] = {
     {"zh-CN", "api_key.label", "Tavily API 密钥"},
     {"zh-CN", "api_key.help", "填写密钥以启用 Tavily 搜索，清除密钥即可停用。"},
     {"zh-CN", "api_key.invalid", "请输入有效的 Tavily API 密钥，或清空此字段。"},
+    {"zh-CN", "api_key.clear", "清除"},
     {"zh-TW", "api_key.label", "Tavily API 金鑰"},
     {"zh-TW", "api_key.help", "填寫金鑰以啟用 Tavily 搜尋，清除金鑰即可停用。"},
     {"zh-TW", "api_key.invalid", "請輸入有效的 Tavily API 金鑰，或清空此欄位。"},
+    {"zh-TW", "api_key.clear", "清除"},
 };
 constexpr Translation kFirecrawlTranslations[] = {
     {"zh-CN", "api_key.label", "Firecrawl API 密钥"},
     {"zh-CN", "api_key.help", "填写密钥以启用 Firecrawl 搜索，清除密钥即可停用。"},
     {"zh-CN", "api_key.invalid", "请输入有效的 Firecrawl API 密钥，或清空此字段。"},
+    {"zh-CN", "api_key.clear", "清除"},
     {"zh-TW", "api_key.label", "Firecrawl API 金鑰"},
     {"zh-TW", "api_key.help", "填寫金鑰以啟用 Firecrawl 搜尋，清除金鑰即可停用。"},
     {"zh-TW", "api_key.invalid", "請輸入有效的 Firecrawl API 金鑰，或清空此欄位。"},
+    {"zh-TW", "api_key.clear", "清除"},
 };
 
 SaveResult SaveApiKey(const Values& values, esp_err_t (*save)(const std::string&),
