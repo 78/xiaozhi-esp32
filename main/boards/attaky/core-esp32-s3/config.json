@@ -1,0 +1,13 @@
+{
+    "type": "attaky-core-esp32-s3",
+    "manufacturer": "attaky",
+    "target": "esp32s3",
+    "builds": [
+        {
+            "name": "attaky-core-esp32-s3",
+            "sdkconfig_append": [
+                "CONFIG_USE_WECHAT_MESSAGE_STYLE=y"
+            ]
+        }
+    ]
+}
