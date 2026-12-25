@@ -38,6 +38,10 @@ public:
     virtual bool InputData(std::vector<int16_t>& data);
     virtual void Start();
 
+    /// @brief 直接写 PCM
+    /// @note 为设备复用提供便利（ AudioSink 不提供获取输出缓冲区接口）
+    size_t WritePcm(const int16_t* data, size_t samples) { return Write(data, samples); }
+
     inline bool duplex() const { return duplex_; }
     inline bool input_reference() const { return input_reference_; }
     inline int input_sample_rate() const { return input_sample_rate_; }
