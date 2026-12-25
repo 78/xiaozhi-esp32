@@ -19,12 +19,19 @@
 #include "power_controller.h"
 #include "gpio_manager.h"
 #include "sd_card.h"
+#include "sd_audio_player.h"
+#include "sd_music_index.h"
 #include "mcp_server.h"
 #include <driver/rtc_io.h>
 #include <esp_sleep.h>
+#include <string>
+
+#include "board_mcp_tool.h"
 
 #define BOARD_TAG "JiuchuanDevBoard"
 #define __USER_GPIO_PWRDOWN__
+
+
 
 // 自定义LCD显示器类，用于圆形屏幕适配
 class CustomLcdDisplay : public SpiLcdDisplay
@@ -62,12 +69,14 @@ private:
     Button pwr_button_;
     Button wifi_button;
     Button cmd_button;
-    LcdDisplay* display_;
+    LcdDisplay*     display_;
     PowerSaveTimer* power_save_timer_;
-    PowerManager* power_manager_;
-    esp_lcd_panel_io_handle_t panel_io = NULL;
-    esp_lcd_panel_handle_t panel = NULL;
-    SdCard sd_card_;
+    PowerManager*   power_manager_;
+    esp_lcd_panel_io_handle_t   panel_io = NULL;
+    esp_lcd_panel_handle_t      panel = NULL;
+    SdCard                      sd_card_;
+    SdAudioPlayer               sd_audio_;
+    BoardMcpTool                board_mcp_tool_;
 
     // 音量映射函数：将内部音量(0-80)映射为显示音量(0-100%)
     int MapVolumeForDisplay(int internal_volume) {
@@ -96,9 +105,9 @@ private:
         RTC_DATA_ATTR static bool long_press_occurred = false;
         esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
         if (cause == ESP_SLEEP_WAKEUP_EXT0) {
-            ESP_LOGI(TAG, "Wake up by EXT0");
+            ESP_LOGI(BOARD_TAG, "Wake up by EXT0");
             const int64_t start = esp_timer_get_time();
-            ESP_LOGI(TAG, "esp_sleep_get_wakeup_cause");
+            ESP_LOGI(BOARD_TAG, "esp_sleep_get_wakeup_cause");
             while (gpio_get_level(PWR_BUTTON_GPIO) == 0) {
                 if (esp_timer_get_time() - start > 3000000) {
                     long_press_occurred = true;
@@ -108,10 +117,10 @@ private:
             }
             
             if (long_press_occurred) {
-                ESP_LOGI(TAG, "Long press wakeup");
+                ESP_LOGI(BOARD_TAG, "Long press wakeup");
                 long_press_occurred = false;
             } else {
-                ESP_LOGI(TAG, "Short press, return to sleep");
+                ESP_LOGI(BOARD_TAG, "Short press, return to sleep");
                 ESP_ERROR_CHECK(esp_sleep_enable_ext0_wakeup(PWR_BUTTON_GPIO, 0));
                 ESP_ERROR_CHECK(rtc_gpio_pullup_en(PWR_BUTTON_GPIO));  // 内部上拉
                 ESP_ERROR_CHECK(rtc_gpio_pulldown_dis(PWR_BUTTON_GPIO));
@@ -131,7 +140,7 @@ private:
             GetBacklight()->RestoreBrightness();
         });
         power_save_timer_->OnShutdownRequest([this]() {
-            ESP_LOGI(TAG, "Shutting down");
+            ESP_LOGI(BOARD_TAG, "Shutting down");
             #ifndef __USER_GPIO_PWRDOWN__
             ESP_ERROR_CHECK(esp_sleep_enable_ext0_wakeup(PWR_BUTTON_GPIO, 0));
             ESP_ERROR_CHECK(rtc_gpio_pullup_en(PWR_BUTTON_GPIO));  // 内部上拉
@@ -172,16 +181,16 @@ private:
             pwrbutton_unreleased = true;
         }
         // 配置GPIO
-        ESP_LOGI(TAG, "Configuring power button GPIO");
+        ESP_LOGI(BOARD_TAG, "Configuring power button GPIO");
         GpioManager::Config(GPIO_NUM_3, GpioManager::GpioMode::INPUT_PULLDOWN);
 
         boot_button_.OnClick([this]() {
-            ESP_LOGI(TAG, "Boot button clicked");
+            ESP_LOGI(BOARD_TAG, "Boot button clicked");
             power_save_timer_->WakeUp();
         });
 
         // 检查电源按钮初始状态
-        ESP_LOGI(TAG, "Power button initial state: %d", GpioManager::GetLevel(PWR_BUTTON_GPIO));
+        ESP_LOGI(BOARD_TAG, "Power button initial state: %d", GpioManager::GetLevel(PWR_BUTTON_GPIO));
 
         // 高电平有效长按关机逻辑
         pwr_button_.OnPressDown([this]() {
@@ -189,26 +198,26 @@ private:
         });
         pwr_button_.OnLongPress([this]()
                                 {
-        ESP_LOGI(TAG, "Power button long press detected (high-active)");
+        ESP_LOGI(BOARD_TAG, "Power button long press detected (high-active)");
 
             if (pwrbutton_unreleased){
-                ESP_LOGI(TAG, "开机后电源键未松开,取消关机");
+                ESP_LOGI(BOARD_TAG, "开机后电源键未松开,取消关机");
                 return;
             }
             
             // 高电平有效防抖确认
             for (int i = 0; i < 5; i++) {
                 int level = GpioManager::GetLevel(PWR_BUTTON_GPIO);
-                ESP_LOGD(TAG, "Debounce check %d: GPIO%d level=%d", i+1, PWR_BUTTON_GPIO, level);
+                ESP_LOGD(BOARD_TAG, "Debounce check %d: GPIO%d level=%d", i+1, PWR_BUTTON_GPIO, level);
                 
                 if (level == 0) {
-                    ESP_LOGW(TAG, "Power button inactive during confirmation - abort shutdown");
+                    ESP_LOGW(BOARD_TAG, "Power button inactive during confirmation - abort shutdown");
                     return;
                 }
                 vTaskDelay(100 / portTICK_PERIOD_MS);
             }
             
-            ESP_LOGI(TAG, "Confirmed power button pressed - initiating shutdown");
+            ESP_LOGI(BOARD_TAG, "Confirmed power button pressed - initiating shutdown");
             power_manager_->SetPowerState(PowerState::SHUTDOWN); });
 
         //单击切换状态
@@ -218,37 +227,42 @@ private:
             auto &app = Application::GetInstance();
             auto current_state = app.GetDeviceState();
 
-            ESP_LOGI(TAG, "当前设备状态: %d", current_state);
-            
+            ESP_LOGI(BOARD_TAG, "当前设备状态: %d", current_state);
+
+            // 用户主动打断：让本地音乐立刻让路，并解除"拦截服务器 TTS"的判定。
+            // 只靠 SetWakeWordTap 覆盖不到按键路径，不置这一位的话这一轮回复会被
+            // PlaybackHook 当成"服务器插话"abort 掉。
+            sd_audio_.SetDucked(true);
+
             if (current_state == kDeviceStateIdle) {
                 // 如果当前是待命状态，切换到聆听状态
-                ESP_LOGI(TAG, "从待命状态切换到聆听状态");
+                ESP_LOGI(BOARD_TAG, "从待命状态切换到聆听状态");
                 app.ToggleChatState(); // 切换到聆听状态
             } else if (current_state == kDeviceStateListening) {
                 // 如果当前是聆听状态，切换到待命状态
-                ESP_LOGI(TAG, "从聆听状态切换到待命状态");
+                ESP_LOGI(BOARD_TAG, "从聆听状态切换到待命状态");
                 app.ToggleChatState(); // 切换到待命状态
             } else if (current_state == kDeviceStateSpeaking ||
                        current_state == kDeviceStateNotifying) {
                 // 如果当前是说话状态，终止说话并切换到待命状态
-                ESP_LOGI(TAG, "从说话状态切换到待命状态");
+                ESP_LOGI(BOARD_TAG, "从说话状态切换到待命状态");
                 app.ToggleChatState(); // 终止说话
             } else {
                 // 其他状态下只唤醒设备
-                ESP_LOGI(TAG, "唤醒设备");
+                ESP_LOGI(BOARD_TAG, "唤醒设备");
                 power_save_timer_->WakeUp();
             } });
 
         // 电源键三击：重置WiFi
         pwr_button_.OnMultipleClick([this]() {
-            ESP_LOGI(TAG, "Power button triple click: 重置WiFi");
+            ESP_LOGI(BOARD_TAG, "Power button triple click: 重置WiFi");
             power_save_timer_->WakeUp();
             EnterWifiConfigMode();
         }, 3);
 
         wifi_button.OnPressDown([this]()
                             {
-           ESP_LOGI(TAG, "Volume up button pressed");
+           ESP_LOGI(BOARD_TAG, "Volume up button pressed");
             power_save_timer_->WakeUp();
 
             auto codec = GetAudioCodec();
@@ -257,13 +271,13 @@ private:
             
             codec->SetOutputVolume(current_vol);
 
-            ESP_LOGI(TAG, "Current volume: %d", current_vol);
+            ESP_LOGI(BOARD_TAG, "Current volume: %d", current_vol);
             int display_volume = MapVolumeForDisplay(current_vol);
             GetDisplay()->ShowNotification(Lang::Strings::VOLUME + std::to_string(display_volume) + "%");});
 
         cmd_button.OnPressDown([this]()
                            {
-           ESP_LOGI(TAG, "Volume down button pressed");
+           ESP_LOGI(BOARD_TAG, "Volume down button pressed");
             power_save_timer_->WakeUp();
 
             auto codec = GetAudioCodec();
@@ -272,7 +286,7 @@ private:
             
             codec->SetOutputVolume(current_vol);
 
-            ESP_LOGI(TAG, "Current volume: %d", current_vol);
+            ESP_LOGI(BOARD_TAG, "Current volume: %d", current_vol);
             if (current_vol == 0) {
                 GetDisplay()->ShowNotification(Lang::Strings::MUTED);
             } else {
@@ -284,7 +298,7 @@ private:
     void InitializeGC9301isplay()
     {
         // 液晶屏控制IO初始化
-        ESP_LOGI(TAG, "test Install panel IO");
+        ESP_LOGI(BOARD_TAG, "test Install panel IO");
         spi_bus_config_t buscfg = {};
         buscfg.mosi_io_num = DISPLAY_SPI_MOSI_PIN;
         buscfg.sclk_io_num = DISPLAY_SPI_SCK_PIN;
@@ -306,7 +320,7 @@ private:
         esp_lcd_new_panel_io_spi(SPI3_HOST, &io_config, &panel_io);
 
         // 初始化液晶屏驱动芯片9309
-        ESP_LOGI(TAG, "Install LCD driver");
+        ESP_LOGI(BOARD_TAG, "Install LCD driver");
         esp_lcd_panel_dev_config_t panel_config = {};
         panel_config.reset_gpio_num = GPIO_NUM_NC;
         panel_config.rgb_ele_order = LCD_RGB_ELEMENT_ORDER_BGR;
@@ -329,71 +343,61 @@ private:
         if (!sd_card_.Init()) {
             ESP_LOGW(BOARD_TAG, "TF 卡未挂载，跳过 SD 相关功能");
         }
-
-        // 
-
-        // for test
-        std::string json;
-        size_t count = 0;
-        sd_card_.ListDir("/sdcard", json, 512, count);
-        ESP_LOGE(BOARD_TAG, "/sdcard/目录：%s", json.c_str());
     }
 
-    void InitializeBoardMcpTools() {
-        auto& mcp_server = McpServer::GetInstance();
+    void InitializeSdAudio()
+    {
+        if (!sd_card_.IsMounted()) {
+            ESP_LOGW(BOARD_TAG, "TF 卡未挂载，本地音频播放不可用");
+            return;
+        }
 
-        Property path_prop("path", kPropertyTypeString, std::string("/"));
-        path_prop.SetMaxLength(255);
+        AudioCodec* codec = GetAudioCodec();
+        if (codec == nullptr || !sd_audio_.Init(codec, &sd_card_)) {
+            ESP_LOGE(BOARD_TAG, "本地音频播放器初始化失败");
+            return;
+        }
 
-        PropertyList props;
-        props.AddProperty(path_prop);
-        props.AddProperty(Property("index", kPropertyTypeInteger, 0, 0, 65535));
+        // 播放器直接写 codec，需要让 AudioService 知道输出还活着，
+        // 否则 15 秒空闲后功耗定时器会把输出关掉，音乐会静音。
+        sd_audio_.SetOutputActiveHook([]() {
+            Application::GetInstance().GetAudioService().NotifyOutputActive();
+        });
 
-        mcp_server.AddTool(
-            "self.sdcard.list",
-            "List the files and folders in a directory on the device's TF card. "
-            "Use it when the user asks what is stored on the card.\n"
-            "`path` is relative to the mount point /sdcard, \"/\" means the root. "
-            "Entries ending with '/' are folders.\n"
-            "If the reply has \"more\": true, call this tool again with `index` set to the "
-            "returned \"next\" value to read the rest.",
-            props, [this](const PropertyList& properties) -> ToolResult {
-                if (!sd_card_.IsMounted()) {
-                    return std::unexpected("TF card is not mounted");
-                }
+        auto& audio_service = Application::GetInstance().GetAudioService();
+        audio_service.SetWakeWordTap([this]() {
+            sd_audio_.SetDucked(true);
+        });
 
-                const std::string path  = properties["path"].value<std::string>();
-                const int         index = properties["index"].value<int>();
+        // 非空闲状态（连接/聆听/说话）都让本地播放让路
+        sd_audio_.SetAiSpeakingHook([]() {
+            return Application::GetInstance().GetDeviceState() != kDeviceStateIdle;
+        });
 
-                if (!sd_card_.Exists(path)) {
-                    return std::unexpected("No such directory on the TF card: " + path);
-                }
+        // 云端在 tts.stop 之后会把设备切到 Listening（AutoStop 模式的默认行为），开播前必须主动退出聆听
+        sd_audio_.SetListeningHook([]() {
+            return Application::GetInstance().GetDeviceState() == kDeviceStateListening;
+        });
+        sd_audio_.SetLeaveListeningHook([]() {
+            Application::GetInstance().StopListening();
+        });
+        // 区分"停在聆听态等用户开口"和"对话已结束但状态没退"：后者要主动退出聆听，
+        // 否则 AutoStop 模式下设备会一直停在 Listening，音乐再也接不回来
+        sd_audio_.SetVoiceDetectedHook([]() {
+            return Application::GetInstance().GetAudioService().IsVoiceDetected();
+        });
 
-                std::string entries_json;
-                size_t      count = 0;
-                // 本次最多读4Kb的容量
-                const bool  more  = sd_card_.ListDir(path, entries_json, 4096, count, static_cast<size_t>(index));
-                ESP_LOGW(TAG, "ListDir: %s", entries_json.c_str());
+        // 播放期间服务器自发的插入话语（收尾语、"再见"）要拦掉
+        Application::GetInstance().SetLocalPlaybackHook([this]() {
+            const auto state = Application::GetInstance().GetDeviceState();
+            return state == kDeviceStateIdle && sd_audio_.IsPlaying() && !sd_audio_.IsDucked();
+        });
 
-                CJsonUniquePtr result(cJSON_CreateObject());
-                if (result == nullptr) {
-                    return std::unexpected("Out of memory");
-                }
-                cJSON_AddStringToObject(result.get(), "path", path.c_str());
-                cJSON_AddNumberToObject(result.get(), "count", static_cast<double>(count));
-                cJSON_AddBoolToObject(result.get(), "more", more);
-                if (more) {
-                    cJSON_AddNumberToObject(result.get(), "next",
-                                            static_cast<double>(index) + static_cast<double>(count));
-                }
-
-                CJsonUniquePtr entries(cJSON_Parse(entries_json.c_str()));
-                if (entries != nullptr) {
-                    cJSON_AddItemToObject(result.get(), "entries", entries.release());
-                }
-                return result.release();
-            });
+        // 开机扫一遍卡，按目录建好类别索引（后台低优先级任务，不阻塞启动）。
+        // 工具读内存索引即可，不必每次遍历整卡。
+        SdMusicIndex::GetInstance().StartScan(&sd_card_);
     }
+
 
 
 public:
@@ -401,7 +405,9 @@ public:
         boot_button_(BOOT_BUTTON_GPIO),
         pwr_button_(PWR_BUTTON_GPIO,true),
         wifi_button(WIFI_BUTTON_GPIO),
-        cmd_button(CMD_BUTTON_GPIO) {
+        cmd_button(CMD_BUTTON_GPIO),
+        board_mcp_tool_(sd_card_, sd_audio_, panel, GetBacklight())
+    {
 
         InitializeI2c();
         InitializePowerManager();
@@ -409,9 +415,9 @@ public:
         InitializeButtons();
         InitializeGC9301isplay();
         InitializeSdCard();
-        InitializeBoardMcpTools();
+        InitializeSdAudio();
+        board_mcp_tool_.Initialize();
         GetBacklight()->RestoreBrightness();
-
     }
 
     virtual Led* GetLed() override {
