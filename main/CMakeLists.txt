@@ -2,6 +2,7 @@
 set(SOURCES "audio/audio_codec.cc"
             "audio/audio_debugger.cc"
             "audio/audio_service.cc"
+            "audio/audio_output.cc"
             "audio/demuxer/ogg_demuxer.cc"
             "notify/notify_player.cc"
             "audio/codecs/no_audio_codec.cc"
@@ -1006,8 +1007,18 @@ endif()
 file(GLOB BOARD_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/boards/${BOARD_DIR}/*.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/boards/${BOARD_DIR}/*.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/boards/${BOARD_DIR}/mcp_tools/*.cc
 )
 list(APPEND SOURCES ${BOARD_SOURCES})
+
+# 板级 mcp_tools/ 子目录里的工具实现要 include 板根目录的 sd_card.h / backlight.h 等，
+# 显式加入板根目录与 mcp_tools 目录到 include path（仅 jiuchuan-s3，避免同名头文件冲突）。
+if(CONFIG_BOARD_TYPE_JIUCHUAN)
+    list(APPEND INCLUDE_DIRS
+        ${CMAKE_CURRENT_SOURCE_DIR}/boards/${BOARD_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/boards/${BOARD_DIR}/mcp_tools
+    )
+endif()
 
 # Select one audio engine for each chip family
 if(CONFIG_IDF_TARGET_ESP32S3 OR CONFIG_IDF_TARGET_ESP32P4 OR CONFIG_IDF_TARGET_ESP32S31)
@@ -1199,11 +1210,12 @@ if(CONFIG_BOARD_TYPE_ESP32_P4_FUNCTION_EV_BOARD)
         sdmmc
     )
 endif()
-# 九川 ESP32-S3 板载 TF 卡走 SDMMC 1-bit 模式
+# 九川 ESP32-S3 板载 TF 卡走 SDMMC 1-bit 模式；本地播放器依赖 my-audio-player
 if(CONFIG_BOARD_TYPE_JIUCHUAN)
     list(APPEND MAIN_PRIV_REQUIRES_EXTRA
         esp_driver_sdmmc
         sdmmc
+        smallin__my-audio-player
     )
 endif()
 # The Otto camera board uses the USB Serial/JTAG host connection to detect
