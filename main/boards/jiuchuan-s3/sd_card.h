@@ -4,8 +4,8 @@
 #include <string>
 #include "sd_protocol_types.h"
 
-#define CONFIG_ENABLE_INTERNAL_PULLUP   false       // JiuChuan-S3板上有外部上拉（移植时需确认，如没有则启用该配置）
-#define CONFIG_DEFAULT_MOUNT_POINT      "/sdcard"   // 默认挂载点
+#define CONFIG_ENABLE_INTERNAL_PULLUP   false     // 是否启用内部上拉（移值时可能需要开启）
+#define CONFIG_DEFAULT_MOUNT_POINT      "/sdcard" // 默认挂载点
 
 class SdCard {
 public:
@@ -24,6 +24,7 @@ public:
 
     bool ListDir(const std::string& path, std::string& json, size_t capacity, size_t& count, size_t index = 0) const;
     bool Exists(const std::string& path) const;
+    static std::string FullPath(const std::string& path);
 
     FILE* Open(const std::string& path, const std::string& mode);
     bool Close(FILE* file);
@@ -34,7 +35,6 @@ public:
 
 private:
 
-    static std::string FullPath(const std::string& path);
     static bool EnsureParentDir(const std::string& path);
 
     sdmmc_card_t*   card_{nullptr};

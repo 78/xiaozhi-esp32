@@ -38,7 +38,7 @@ bool SdCard::Init()
     // 关闭 4/8 线模式，确保 1-bit 模式
     host.flags = (host.flags & ~(SDMMC_HOST_FLAG_4BIT | SDMMC_HOST_FLAG_8BIT))
                | SDMMC_HOST_FLAG_1BIT;
-    host.max_freq_khz = SDMMC_FREQ_HIGHSPEED;       // 默认 40MHz
+    host.max_freq_khz = SDMMC_FREQ_HIGHSPEED;       // 默认 20MHz，挂载不稳时先降到 SDMMC_FREQ_PROBING
 
     // 默认插槽配置，强调设置 1-bit 模式
     sdmmc_slot_config_t slot_config = SDMMC_SLOT_CONFIG_DEFAULT();
