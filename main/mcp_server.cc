@@ -14,6 +14,7 @@
 #include <cstring>
 #include <optional>
 #include <string_view>
+#include <utility>
 
 #include "application.h"
 #include "board.h"
@@ -72,8 +73,20 @@ void McpServer::AddTool(const std::string& name, const std::string& description,
     AddTool(std::make_unique<McpTool>(name, description, properties, callback));
 }
 
+void McpServer::AddTool(const std::string& name, const std::string& description,
+                        const PropertyList& properties, AsyncToolCallback callback) {
+    AddTool(std::make_unique<McpTool>(name, description, properties, std::move(callback)));
+}
+
 void McpServer::AddUserOnlyTool(const std::string& name, const std::string& description,
                                 const PropertyList& properties, ToolCallback callback) {
+    auto tool = std::make_unique<McpTool>(name, description, properties, std::move(callback));
+    tool->set_user_only(true);
+    AddTool(std::move(tool));
+}
+
+void McpServer::AddUserOnlyTool(const std::string& name, const std::string& description,
+                                const PropertyList& properties, AsyncToolCallback callback) {
     auto tool = std::make_unique<McpTool>(name, description, properties, std::move(callback));
     tool->set_user_only(true);
     AddTool(std::move(tool));
@@ -294,6 +307,23 @@ void McpServer::SendResponse(const std::string& payload, const ResponseSender& r
     }
 }
 
+void McpServer::ReplyToolResult(const McpRequestContext& context,
+                                const std::expected<std::string, std::string>& result,
+                                const ResponseSender& response_sender) {
+    if (!result) {
+        if (context.modern) {
+            std::string error = "{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":";
+            error += JsonString(result.error().c_str());
+            error += "}]}";
+            ReplyResult(context, error, response_sender);
+        } else {
+            ReplyError(context, result.error(), response_sender);
+        }
+        return;
+    }
+    ReplyResult(context, *result, response_sender);
+}
+
 void McpServer::ReplyResult(const McpRequestContext& context, const std::string& result,
                             const ResponseSender& response_sender) {
     auto payload = ResultPrefix(context);
@@ -443,21 +473,24 @@ void McpServer::DoToolCall(McpRequestContext context, std::shared_ptr<McpTool> t
             return;
         }
     }
+    if (tool->is_async()) {
+        // 异步工具：CallAsync 仅启动后台任务，不阻塞当前线程；done 触发后
+        // 经 Application::Schedule 回到主任务回复，用 shared_ptr 保活到那时。
+        auto shared = std::make_shared<std::pair<McpRequestContext, ResponseSender>>(
+            std::move(context), std::move(response_sender));
+        tool->CallAsync(arguments, shared->first, [this, shared](ToolResult raw) {
+            Application::GetInstance().Schedule([this, shared, raw = std::move(raw)]() mutable {
+                auto encoded = McpTool::EncodeResult(std::move(raw), shared->first);
+                ReplyToolResult(shared->first, encoded, shared->second);
+            });
+        });
+        return;
+    }
+
     Application::GetInstance().Schedule([this, context = std::move(context), tool = std::move(tool),
                                          arguments = std::move(arguments),
                                          response_sender = std::move(response_sender)]() {
         auto result = tool->Call(arguments, context);
-        if (!result) {
-            if (context.modern) {
-                std::string error = "{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":";
-                error += JsonString(result.error().c_str());
-                error += "}]}";
-                ReplyResult(context, error, response_sender);
-            } else {
-                ReplyError(context, result.error(), response_sender);
-            }
-            return;
-        }
-        ReplyResult(context, *result, response_sender);
+        ReplyToolResult(context, result, response_sender);
     });
 }
