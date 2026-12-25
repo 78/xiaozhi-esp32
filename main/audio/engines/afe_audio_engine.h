@@ -37,6 +37,7 @@ public:
     bool IsVoiceProcessingEnabled() const override;
     bool IsAfeWakeWord() const override { return HasWakeWord(); }
     std::vector<std::string> GetWakeWords() const override;
+    std::string GetWakeWordModelName() const override;
     size_t GetFeedSize() const override;
 
     void OnWakeWordDetected(std::function<void(const std::string& wake_word)> callback) override;
@@ -53,6 +54,8 @@ private:
         kWakeNet,
         kMultiNet,
     };
+
+    std::string wake_word_model_name_;
 
     static constexpr EventBits_t kWakeWordEnabled = 1 << 0;
     static constexpr EventBits_t kVoiceProcessingEnabled = 1 << 1;

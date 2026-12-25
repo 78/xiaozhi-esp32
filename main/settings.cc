@@ -12,10 +12,19 @@ Settings::Settings(const std::string& ns, bool read_write) : ns_(ns), read_write
 Settings::~Settings() {
     if (nvs_handle_ != 0) {
         if (read_write_ && dirty_) {
-            ESP_ERROR_CHECK(nvs_commit(nvs_handle_));
+            CheckWrite(nvs_commit(nvs_handle_), "commit");
         }
         nvs_close(nvs_handle_);
     }
+}
+
+// Keys and values can come from the server, and NVS can be full. Losing one setting must not abort
+// the firmware: the same write would run again after the reboot and the device would never start.
+bool Settings::CheckWrite(esp_err_t err, const char* key) {
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to write %s/%s: %s", ns_.c_str(), key, esp_err_to_name(err));
+    }
+    return err == ESP_OK;
 }
 
 std::string Settings::GetString(const std::string& key, const std::string& default_value) {
@@ -39,8 +48,7 @@ std::string Settings::GetString(const std::string& key, const std::string& defau
 
 void Settings::SetString(const std::string& key, const std::string& value) {
     if (read_write_) {
-        ESP_ERROR_CHECK(nvs_set_str(nvs_handle_, key.c_str(), value.c_str()));
-        dirty_ = true;
+        dirty_ |= CheckWrite(nvs_set_str(nvs_handle_, key.c_str(), value.c_str()), key.c_str());
     } else {
         ESP_LOGW(TAG, "Namespace %s is not open for writing", ns_.c_str());
     }
@@ -60,8 +68,7 @@ int32_t Settings::GetInt(const std::string& key, int32_t default_value) {
 
 void Settings::SetInt(const std::string& key, int32_t value) {
     if (read_write_) {
-        ESP_ERROR_CHECK(nvs_set_i32(nvs_handle_, key.c_str(), value));
-        dirty_ = true;
+        dirty_ |= CheckWrite(nvs_set_i32(nvs_handle_, key.c_str(), value), key.c_str());
     } else {
         ESP_LOGW(TAG, "Namespace %s is not open for writing", ns_.c_str());
     }
@@ -81,8 +88,7 @@ bool Settings::GetBool(const std::string& key, bool default_value) {
 
 void Settings::SetBool(const std::string& key, bool value) {
     if (read_write_) {
-        ESP_ERROR_CHECK(nvs_set_u8(nvs_handle_, key.c_str(), value ? 1 : 0));
-        dirty_ = true;
+        dirty_ |= CheckWrite(nvs_set_u8(nvs_handle_, key.c_str(), value ? 1 : 0), key.c_str());
     } else {
         ESP_LOGW(TAG, "Namespace %s is not open for writing", ns_.c_str());
     }
@@ -92,7 +98,7 @@ void Settings::EraseKey(const std::string& key) {
     if (read_write_) {
         auto ret = nvs_erase_key(nvs_handle_, key.c_str());
         if (ret != ESP_ERR_NVS_NOT_FOUND) {
-            ESP_ERROR_CHECK(ret);
+            CheckWrite(ret, key.c_str());
         }
     } else {
         ESP_LOGW(TAG, "Namespace %s is not open for writing", ns_.c_str());
@@ -101,7 +107,7 @@ void Settings::EraseKey(const std::string& key) {
 
 void Settings::EraseAll() {
     if (read_write_) {
-        ESP_ERROR_CHECK(nvs_erase_all(nvs_handle_));
+        CheckWrite(nvs_erase_all(nvs_handle_), "*");
     } else {
         ESP_LOGW(TAG, "Namespace %s is not open for writing", ns_.c_str());
     }

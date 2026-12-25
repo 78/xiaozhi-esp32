@@ -46,6 +46,31 @@ Application::Application() : notify_player_(audio_service_) {
                                                 .name = "clock_timer",
                                                 .skip_unhandled_events = true};
     esp_timer_create(&clock_timer_args, &clock_timer_handle_);
+
+    esp_timer_create_args_t audio_testing_timer_args = {
+        .callback =
+            [](void* arg) {
+                Application* app = (Application*)arg;
+                const uint32_t session = app->audio_testing_session_;
+                app->Schedule([app, session]() { app->OnAudioTestingTick(session); });
+            },
+        .arg = this,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "audio_test_tick",
+        .skip_unhandled_events = true};
+    esp_timer_create(&audio_testing_timer_args, &audio_testing_timer_handle_);
+
+    esp_timer_create_args_t playback_drain_retry_args = {
+        .callback =
+            [](void* arg) {
+                Application* app = (Application*)arg;
+                xEventGroupSetBits(app->event_group_, MAIN_EVENT_PLAYBACK_DRAINED);
+            },
+        .arg = this,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "playback_drain_retry",
+        .skip_unhandled_events = true};
+    esp_timer_create(&playback_drain_retry_args, &playback_drain_retry_timer_);
 }
 
 Application::~Application() {
@@ -57,6 +82,14 @@ Application::~Application() {
     if (startup_wake_word_hint_timer_ != nullptr) {
         esp_timer_stop(startup_wake_word_hint_timer_);
         esp_timer_delete(startup_wake_word_hint_timer_);
+    }
+    if (audio_testing_timer_handle_ != nullptr) {
+        esp_timer_stop(audio_testing_timer_handle_);
+        esp_timer_delete(audio_testing_timer_handle_);
+    }
+    if (playback_drain_retry_timer_ != nullptr) {
+        esp_timer_stop(playback_drain_retry_timer_);
+        esp_timer_delete(playback_drain_retry_timer_);
     }
     vEventGroupDelete(event_group_);
 }
@@ -208,6 +241,7 @@ void Application::Run() {
         auto bits = xEventGroupWaitBits(event_group_, ALL_EVENTS, pdTRUE, pdFALSE, portMAX_DELAY);
 
         if (bits & MAIN_EVENT_ERROR) {
+            CancelTts();
             if (GetDeviceState() == kDeviceStateNotifying) {
                 StopNotification();
             }
@@ -233,16 +267,7 @@ void Application::Run() {
         }
 
         if (bits & MAIN_EVENT_PLAYBACK_DRAINED) {
-            if (audio_service_.IsPlaybackIdle()) {
-                notify_player_.OnPlaybackDrained();
-            }
-            // Deferred listening start (auto mode): the playback queue has
-            // drained, so it is now safe to enable voice processing.
-            if (pending_listening_start_ && GetDeviceState() == kDeviceStateListening &&
-                audio_service_.IsPlaybackIdle()) {
-                pending_listening_start_ = false;
-                StartListeningAudio();
-            }
+            HandlePlaybackDrainedEvent();
         }
 
         if (bits & MAIN_EVENT_TOGGLE_CHAT) {
@@ -591,7 +616,20 @@ void Application::InitializeProtocol() {
     });
 
     protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
-        if (GetDeviceState() == kDeviceStateSpeaking) {
+        std::unique_lock<std::mutex> lock(tts_buffer_mutex_);
+        // Keep buffering until the decoder reset and FIFO drain have both finished.
+        if (tts_start_pending_) {
+            if (pending_tts_packets_.size() < kTtsStartupFrames) {
+                if (pending_tts_packets_.empty()) {
+                    pending_tts_packets_.reserve(kTtsStartupFrames);
+                }
+                pending_tts_packets_.push_back(std::move(packet));
+            } else if (!tts_overflow_logged_) {
+                tts_overflow_logged_ = true;
+                lock.unlock();
+                ESP_LOGW(TAG, "TTS startup buffer full");
+            }
+        } else if (tts_accepting_ && GetDeviceState() == kDeviceStateSpeaking) {
             audio_service_.PushPacketToDecodeQueue(std::move(packet));
         }
     });
@@ -607,6 +645,7 @@ void Application::InitializeProtocol() {
     });
 
     protocol_->OnAudioChannelClosed([this, &board]() {
+        CancelTts();
         board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
         Schedule([this]() {
             auto display = Board::GetInstance().GetDisplay();
@@ -666,9 +705,11 @@ void Application::InitializeProtocol() {
                 // "AI 优先"而暂停，用户听到的就是歌被切断、AI 插一句话再续上。
                 //
                 // 协议层没有"设备正在本地播放"这种上报，能表达"别说了"的只有
-                // abort。这里不切状态，后续音频帧也就不会进解码队列 ——
-                // OnIncomingAudio 只在 Speaking 状态下收包，等于全丢。
+                // abort。这里不切状态，并清掉这轮 TTS 的待启动/缓冲状态，
+                // 后续音频帧在 OnIncomingAudio 里因 tts_start_pending_ 与
+                // tts_accepting_ 均为 false 而直接丢弃。
                 if (local_playback_hook_ && local_playback_hook_()) {
+                    CancelTts();
                     const int64_t now = esp_timer_get_time();
                     if (protocol_ &&
                         now - last_local_abort_us_.load(std::memory_order_relaxed) >
@@ -679,12 +720,56 @@ void Application::InitializeProtocol() {
                     }
                     return;
                 }
-                Schedule([this]() {
-                    aborted_ = false;
-                    SetDeviceState(kDeviceStateSpeaking);
+                const auto epoch = BeginTts();
+                Schedule([this, epoch]() {
+                    {
+                        std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
+                        if (epoch != tts_epoch_ || !tts_start_pending_) {
+                            return;
+                        }
+                    }
+                    const auto state = GetDeviceState();
+                    // A newer start can supersede a queued stop while still speaking.
+                    if (state == kDeviceStateSpeaking ||
+                        ((state == kDeviceStateIdle || state == kDeviceStateListening) &&
+                         SetDeviceState(kDeviceStateSpeaking))) {
+                        aborted_ = false;
+                        // A short reply can reach Listening before the state event runs.
+                        // Gate the microphone before releasing any audio to the decoder.
+                        if (listening_mode_ != kListeningModeRealtime) {
+                            audio_service_.EnableVoiceProcessing(false);
+                            audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
+                        }
+                        audio_service_.ResetDecoder();
+                    }
+                    std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
+                    if (epoch != tts_epoch_ || !tts_start_pending_) {
+                        return;
+                    }
+                    tts_start_pending_ = false;
+                    tts_accepting_ = GetDeviceState() == kDeviceStateSpeaking;
+                    if (tts_accepting_) {
+                        // The default enqueue is nonblocking. Serialize it with live audio.
+                        for (auto& packet : pending_tts_packets_) {
+                            audio_service_.PushPacketToDecodeQueue(std::move(packet));
+                        }
+                    }
+                    ClearTtsBufferLocked();
                 });
             } else if (strcmp(state->valuestring, "stop") == 0) {
-                Schedule([this]() {
+                uint32_t epoch;
+                {
+                    std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
+                    epoch = tts_epoch_;
+                }
+                Schedule([this, epoch]() {
+                    {
+                        std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
+                        if (epoch != tts_epoch_) {
+                            return;
+                        }
+                        tts_accepting_ = false;
+                    }
                     if (GetDeviceState() == kDeviceStateSpeaking) {
                         if (listening_mode_ == kListeningModeManualStop) {
                             SetDeviceState(kDeviceStateIdle);
@@ -845,12 +930,10 @@ void Application::HandleToggleChatEvent() {
         SetDeviceState(kDeviceStateIdle);
         return;
     } else if (state == kDeviceStateWifiConfiguring) {
-        audio_service_.EnableAudioTesting(true);
-        SetDeviceState(kDeviceStateAudioTesting);
+        StartAudioTesting();
         return;
     } else if (state == kDeviceStateAudioTesting) {
-        audio_service_.EnableAudioTesting(false);
-        SetDeviceState(kDeviceStateWifiConfiguring);
+        StopAudioTesting();
         return;
     }
 
@@ -909,8 +992,7 @@ void Application::HandleStartListeningEvent() {
         SetDeviceState(kDeviceStateIdle);
         return;
     } else if (state == kDeviceStateWifiConfiguring) {
-        audio_service_.EnableAudioTesting(true);
-        SetDeviceState(kDeviceStateAudioTesting);
+        StartAudioTesting();
         return;
     }
 
@@ -939,8 +1021,7 @@ void Application::HandleStopListeningEvent() {
     if (state == kDeviceStateNotifying) {
         StopNotification();
     } else if (state == kDeviceStateAudioTesting) {
-        audio_service_.EnableAudioTesting(false);
-        SetDeviceState(kDeviceStateWifiConfiguring);
+        StopAudioTesting();
         return;
     } else if (state == kDeviceStateListening) {
         if (protocol_) {
@@ -948,6 +1029,113 @@ void Application::HandleStopListeningEvent() {
         }
         SetDeviceState(kDeviceStateIdle);
     }
+}
+
+void Application::HandlePlaybackDrainedEvent() {
+    if (!audio_service_.IsPlaybackOutputDrained()) {
+        // MAIN_EVENT_PLAYBACK_DRAINED fires when the software queues empty and
+        // the final codec write returns, but the last samples can still be in
+        // the TX DMA (I2S boards). Re-check shortly so the recording cannot
+        // capture the tail of the cue. A new playback raises the event again
+        // on its own, so only poll while the output path is idle.
+        if (audio_service_.IsPlaybackIdle()) {
+            esp_timer_start_once(playback_drain_retry_timer_, 20 * 1000);
+        }
+        return;
+    }
+    if (audio_service_.IsPlaybackIdle()) {
+        notify_player_.OnPlaybackDrained();
+    }
+    // Deferred listening start (auto mode): the playback queue has
+    // drained, so it is now safe to enable voice processing.
+    if (pending_listening_start_ && GetDeviceState() == kDeviceStateListening &&
+        audio_service_.IsPlaybackIdle()) {
+        pending_listening_start_ = false;
+        StartListeningAudio();
+    }
+    // Deferred audio testing start. Either the previous session's replay has
+    // drained and the cue can play now, or the cue itself has drained and
+    // recording can start without capturing the cue.
+    if (GetDeviceState() == kDeviceStateAudioTesting && audio_service_.IsPlaybackIdle()) {
+        if (pending_audio_testing_cue_) {
+            pending_audio_testing_cue_ = false;
+            PlayAudioTestingCue();
+        } else if (pending_audio_testing_start_) {
+            pending_audio_testing_start_ = false;
+            BeginAudioTestingRecording();
+        }
+    }
+}
+
+void Application::StartAudioTesting() {
+    if (!audio_service_.IsPlaybackIdle()) {
+        // The previous session's replay is still queued: PlaySound() would block
+        // the main loop until decode queue space frees up. Defer the whole start
+        // (cue included) until MAIN_EVENT_PLAYBACK_DRAINED.
+        pending_audio_testing_cue_ = true;
+        SetDeviceState(kDeviceStateAudioTesting);
+        Board::GetInstance().GetDisplay()->SetStatus(Lang::Strings::AUDIO_TEST_PLAYBACK);
+        return;
+    }
+    PlayAudioTestingCue();
+    SetDeviceState(kDeviceStateAudioTesting);
+}
+
+void Application::PlayAudioTestingCue() {
+    // The cue sound must drain before recording starts (see
+    // HandlePlaybackDrainedEvent), otherwise the replay would
+    // contain the cue itself.
+    pending_audio_testing_start_ = true;
+    audio_service_.PlaySound(Lang::Sounds::OGG_POPUP);
+}
+
+void Application::BeginAudioTestingRecording() {
+    ++audio_testing_session_;
+    audio_testing_start_ms_ = esp_timer_get_time() / 1000;
+    audio_service_.EnableAudioTesting(true);
+    OnAudioTestingTick(audio_testing_session_);
+    esp_timer_start_periodic(audio_testing_timer_handle_, 1000 * 1000);
+}
+
+void Application::StopAudioTesting() {
+    esp_timer_stop(audio_testing_timer_handle_);
+    const bool recording_started = !pending_audio_testing_start_ && audio_testing_start_ms_ > 0;
+    pending_audio_testing_start_ = false;
+    pending_audio_testing_cue_ = false;
+    audio_service_.EnableAudioTesting(false);
+    SetDeviceState(kDeviceStateWifiConfiguring);
+    auto display = Board::GetInstance().GetDisplay();
+    display->SetStatus(Lang::Strings::WIFI_CONFIG_MODE);
+    const int64_t session_ms = esp_timer_get_time() / 1000 - audio_testing_start_ms_;
+    audio_testing_start_ms_ = 0;
+    if (recording_started && session_ms >= AUDIO_TESTING_MIN_DURATION_MS) {
+        display->ShowNotification(Lang::Strings::AUDIO_TEST_PLAYBACK,
+                                  static_cast<int>(session_ms) + 1500);
+    }
+}
+
+void Application::OnAudioTestingTick(uint32_t session) {
+    if (session != audio_testing_session_ || audio_testing_start_ms_ == 0) {
+        // A queued tick from a previous session, or a tick that ran while this
+        // session was still waiting for its cue (the recording timestamp is not
+        // set yet). Neither may touch the countdown of the current session.
+        return;
+    }
+    if (GetDeviceState() != kDeviceStateAudioTesting) {
+        esp_timer_stop(audio_testing_timer_handle_);
+        return;
+    }
+    const int64_t elapsed_ms = esp_timer_get_time() / 1000 - audio_testing_start_ms_;
+    const int remaining_s =
+        static_cast<int>((AUDIO_TESTING_MAX_DURATION_MS - elapsed_ms + 999) / 1000);
+    if (remaining_s <= 0) {
+        // Recording limit reached: the audio service auto-stopped the session.
+        StopAudioTesting();
+        return;
+    }
+    char buf[48];
+    snprintf(buf, sizeof(buf), Lang::Strings::AUDIO_TEST_RECORDING, remaining_s);
+    Board::GetInstance().GetDisplay()->SetStatus(buf);
 }
 
 void Application::HandleWakeWordDetectedEvent() {
@@ -1101,13 +1289,6 @@ void Application::HandleStateChangedEvent() {
             break;
         case kDeviceStateSpeaking:
             display->SetStatus(Lang::Strings::SPEAKING);
-
-            if (listening_mode_ != kListeningModeRealtime) {
-                audio_service_.EnableVoiceProcessing(false);
-                // Only AFE wake word can be detected in speaking mode
-                audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
-            }
-            audio_service_.ResetDecoder();
             break;
         case kDeviceStateNotifying:
             display->SetStatus(Lang::Strings::SPEAKING);
@@ -1140,16 +1321,28 @@ void Application::ShowStartupWakeWordHint() {
         return;
     }
 
-    const auto wake_words = audio_service_.GetWakeWords();
     std::string words;
-    for (auto it = wake_words.begin(); it != wake_words.end(); ++it) {
-        if (it->empty() || std::find(wake_words.begin(), it, *it) != it) {
-            continue;
+    // The configured phrase belongs to a specific model. A replacement assets
+    // package can load a different one, and the hint must not advertise a
+    // phrase the device no longer answers to.
+    const bool display_name_matches_model =
+        CONFIG_WAKE_WORD_MODEL_ID[0] == '\0' ||
+        audio_service_.GetWakeWordModelName() == CONFIG_WAKE_WORD_MODEL_ID;
+    if (CONFIG_WAKE_WORD_DISPLAY_NAME[0] != '\0' && display_name_matches_model) {
+        // A human-readable phrase configured at build time. The words parsed
+        // from the model metadata are internal identifiers for recent models.
+        words = CONFIG_WAKE_WORD_DISPLAY_NAME;
+    } else {
+        const auto wake_words = audio_service_.GetWakeWords();
+        for (auto it = wake_words.begin(); it != wake_words.end(); ++it) {
+            if (it->empty() || std::find(wake_words.begin(), it, *it) != it) {
+                continue;
+            }
+            if (!words.empty()) {
+                words += " / ";
+            }
+            words += *it;
         }
-        if (!words.empty()) {
-            words += " / ";
-        }
-        words += *it;
     }
     if (words.empty()) {
         ESP_LOGW(TAG, "Startup wake word hint skipped: no available wake words");
@@ -1195,7 +1388,7 @@ void Application::HideStartupWakeWordHint() {
 void Application::StartListeningAudio() {
     // Runs in the main loop, either directly from HandleStateChangedEvent or
     // deferred via MAIN_EVENT_PLAYBACK_DRAINED once the playback queue drains.
-    if (GetDeviceState() != kDeviceStateListening) {
+    if (!protocol_ || GetDeviceState() != kDeviceStateListening) {
         return;
     }
 
@@ -1296,7 +1489,30 @@ void Application::Schedule(std::function<void()>&& callback) {
     xEventGroupSetBits(event_group_, MAIN_EVENT_SCHEDULE);
 }
 
+uint32_t Application::BeginTts() {
+    std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
+    ClearTtsBufferLocked();
+    tts_accepting_ = false;
+    tts_start_pending_ = true;
+    return ++tts_epoch_;
+}
+
+void Application::ClearTtsBufferLocked() {
+    // Release the pointer array as well as the packets on low-SRAM boards.
+    decltype(pending_tts_packets_){}.swap(pending_tts_packets_);
+    tts_overflow_logged_ = false;
+}
+
+void Application::CancelTts() {
+    std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
+    // Preserve a queued stop for this utterance. Only a new start supersedes it.
+    tts_start_pending_ = false;
+    tts_accepting_ = false;
+    ClearTtsBufferLocked();
+}
+
 void Application::AbortSpeaking(AbortReason reason) {
+    CancelTts();
     ESP_LOGI(TAG, "Abort speaking");
     aborted_ = true;
     if (protocol_) {
@@ -1492,7 +1708,14 @@ void Application::ResetProtocol() {
         if (protocol_ && protocol_->IsAudioChannelOpened()) {
             protocol_->CloseAudioChannel();
         }
-        // Reset protocol
         protocol_.reset();
+        CancelTts();
+        // A closed channel may not emit a close callback. A delayed playback
+        // drain or queued TTS stop must not resume listening on a dead session.
+        pending_listening_start_ = false;
+        const auto state = GetDeviceState();
+        if (state == kDeviceStateSpeaking || state == kDeviceStateListening) {
+            SetDeviceState(kDeviceStateIdle);
+        }
     });
 }

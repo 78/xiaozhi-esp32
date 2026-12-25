@@ -29,6 +29,7 @@ public:
     bool IsVoiceProcessingEnabled() const override;
     bool IsAfeWakeWord() const override { return false; }
     std::vector<std::string> GetWakeWords() const override;
+    std::string GetWakeWordModelName() const override;
     size_t GetFeedSize() const override;
 
     // Release the standalone WakeNet allocation while it cannot be used, then
@@ -48,6 +49,7 @@ private:
     AudioCodec* codec_ = nullptr;
     std::unique_ptr<EspWakeWord> wake_word_;
     srmodel_list_t* models_list_ = nullptr;
+    std::string wake_word_model_name_;
     bool should_have_wake_word_ = false;
     std::atomic<bool> wake_word_enabled_ = false;
     std::atomic<bool> voice_processing_enabled_ = false;
