@@ -661,6 +661,24 @@ void Application::InitializeProtocol() {
                 return;
             }
             if (strcmp(state->valuestring, "start") == 0) {
+                // 本地音乐播放期间，服务器开口基本只有一种情况：这轮对话的收尾语
+                // （"再见""还有什么可以帮你"）。照旧切 Speaking 会让音乐被判成
+                // "AI 优先"而暂停，用户听到的就是歌被切断、AI 插一句话再续上。
+                //
+                // 协议层没有"设备正在本地播放"这种上报，能表达"别说了"的只有
+                // abort。这里不切状态，后续音频帧也就不会进解码队列 ——
+                // OnIncomingAudio 只在 Speaking 状态下收包，等于全丢。
+                if (local_playback_hook_ && local_playback_hook_()) {
+                    const int64_t now = esp_timer_get_time();
+                    if (protocol_ &&
+                        now - last_local_abort_us_.load(std::memory_order_relaxed) >
+                            2 * 1000 * 1000) {
+                        last_local_abort_us_.store(now, std::memory_order_relaxed);
+                        ESP_LOGI(TAG, "Local playback active, abort server TTS");
+                        protocol_->SendAbortSpeaking(kAbortReasonNone);
+                    }
+                    return;
+                }
                 Schedule([this]() {
                     aborted_ = false;
                     SetDeviceState(kDeviceStateSpeaking);
