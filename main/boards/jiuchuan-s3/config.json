@@ -4,7 +4,11 @@
     "builds": [
         {
             "name": "jiuchuan-s3",
-            "sdkconfig_append": ["CONFIG_FATFS_API_ENCODING_UTF_8=y", "CONFIG_FATFS_LFN_HEAP=y", "CONFIG_FATFS_MAX_LFN=255"]
+            "sdkconfig_append": [
+                "CONFIG_FATFS_API_ENCODING_UTF_8=y", 
+                "CONFIG_FATFS_LFN_HEAP=y", 
+                "CONFIG_FATFS_MAX_LFN=255"
+            ]
         }
     ]
 }
