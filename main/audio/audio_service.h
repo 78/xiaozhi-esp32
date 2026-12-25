@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <memory>
 #include <mutex>
 
@@ -21,6 +22,7 @@
 #include "audio_codec.h"
 #include "audio_debugger.h"
 #include "audio_engine.h"
+#include "audio_output.h"
 #include "fixed_queue.h"
 #include "ogg_demuxer.h"
 #include "protocol.h"
@@ -135,6 +137,8 @@ public:
     bool IsAfeWakeWord();
 
     void EnableWakeWordDetection(bool enable);
+    /// @brief 挂起唤醒词检测（本地文件播放期间用）
+    void SuspendWakeWordDetection(bool suspend);
     void ReleaseWakeWordResources();
     void EnableVoiceProcessing(bool enable);
     void EnableAudioTesting(bool enable);
@@ -145,12 +149,18 @@ public:
     bool PushPacketToDecodeQueue(std::unique_ptr<AudioStreamPacket> packet, bool wait = false);
     std::unique_ptr<AudioStreamPacket> PopPacketFromSendQueue();
     void PlaySound(const std::string_view& sound);
+    /// @brief 告知 AudioService 输出设备正在被外部使用（例如本地文件播放器直接写 codec）
+    void NotifyOutputActive();
+    /// @brief 唤醒词触发的旁路回调（在状态机处理之前）
+    void SetWakeWordTap(std::function<void()> hook) { wake_word_tap_ = std::move(hook); }
     bool ReadAudioData(std::vector<int16_t>& data, int sample_rate, int samples);
     void ResetDecoder();
     void SetModelsList(srmodel_list_t* models_list);
 
 private:
     AudioCodec* codec_ = nullptr;
+    AudioOutput* output_ = nullptr;         // 输出复用层（单例，生命周期由 main 持有）
+    std::function<void()> wake_word_tap_;   // 唤醒词触发的旁路回调
     AudioServiceCallbacks callbacks_;
     std::unique_ptr<AudioEngine> audio_engine_;
     std::unique_ptr<AudioDebugger> audio_debugger_;
@@ -207,6 +217,8 @@ private:
 #endif
     std::atomic<bool> service_stopped_{true};
     std::atomic<bool> audio_input_need_warmup_{false};
+    std::atomic<bool> wake_word_suspended_{false};
+    bool              wake_word_resume_on_unsuspend_{false};
 
     esp_timer_handle_t audio_power_timer_ = nullptr;
     std::chrono::steady_clock::time_point last_input_time_;

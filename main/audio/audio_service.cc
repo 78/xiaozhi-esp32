@@ -48,6 +48,8 @@ AudioService::~AudioService() {
 void AudioService::Initialize(AudioCodec* codec) {
     codec_ = codec;
     codec_->Start();
+    output_ = &AudioOutput::GetInstance();
+    output_->Initialize(codec_);
 
     esp_opus_dec_cfg_t opus_dec_cfg =
         OPUS_DEC_CFG(codec->output_sample_rate(), OPUS_FRAME_DURATION_MS);
@@ -95,6 +97,11 @@ void AudioService::Initialize(AudioCodec* codec) {
     });
     audio_engine_->OnWakeWordDetected([this](const std::string& wake_word) {
         xEventGroupClearBits(event_group_, AS_EVENT_WAKE_WORD_RUNNING);
+        // 本地播放器立刻让路，再交给状态机：唤醒后立即开始收音，
+        // 音乐在这一刻就淡出，不等状态机切到 Listening
+        if (wake_word_tap_) {
+            wake_word_tap_();
+        }
         if (callbacks_.on_wake_word_detected) {
             callbacks_.on_wake_word_detected(wake_word);
         }
@@ -348,7 +355,11 @@ void AudioService::AudioOutputTask() {
             callbacks_.on_playback_progress(task.playback_id, task.media_position_ms);
         }
 
-        codec_->OutputData(task.pcm);
+        if (output_ != nullptr) {
+            output_->Write(task.pcm.data(), task.pcm.size(), AudioSource::kTts);
+        } else {
+            codec_->OutputData(task.pcm);
+        }
 
         /* Update the last output time */
         last_output_time_ = std::chrono::steady_clock::now();
@@ -664,6 +675,11 @@ std::unique_ptr<AudioStreamPacket> AudioService::PopWakeWordPacket() {
 
 void AudioService::EnableWakeWordDetection(bool enable) {
     ESP_LOGD(TAG, "%s wake word detection", enable ? "Enabling" : "Disabling");
+    if (enable && wake_word_suspended_.load()) {
+        // 本地播放期间挂起：状态机仍会反复调用 enable，这里统一拦掉
+        ESP_LOGD(TAG, "Wake word detection suspended, ignoring enable");
+        return;
+    }
     if (enable) {
         if (!InitializeAudioEngine()) {
             xEventGroupClearBits(event_group_, AS_EVENT_WAKE_WORD_RUNNING);
@@ -693,6 +709,25 @@ void AudioService::EnableWakeWordDetection(bool enable) {
             audio_engine_->EnableWakeWordDetection(false);
         }
         xEventGroupClearBits(event_group_, AS_EVENT_WAKE_WORD_RUNNING);
+    }
+}
+
+void AudioService::SuspendWakeWordDetection(bool suspend) {
+    if (suspend) {
+        if (wake_word_suspended_.exchange(true)) return;
+
+        wake_word_resume_on_unsuspend_ = IsWakeWordRunning();
+        EnableWakeWordDetection(false);
+        ESP_LOGI(TAG, "Wake word detection suspended for local playback");
+        return;
+    }
+
+    if (!wake_word_suspended_.exchange(false)) {
+        return;
+    }
+    if (wake_word_resume_on_unsuspend_) {
+        wake_word_resume_on_unsuspend_ = false;
+        EnableWakeWordDetection(true);
     }
 }
 
@@ -764,6 +799,19 @@ void AudioService::EnableDeviceAec(bool enable) {
 }
 
 void AudioService::SetCallbacks(AudioServiceCallbacks& callbacks) { callbacks_ = callbacks; }
+
+void AudioService::NotifyOutputActive() {
+    if (codec_ == nullptr) return;
+
+    last_output_time_ = std::chrono::steady_clock::now();
+    if (output_ != nullptr) {
+        output_->SetOutputEnabled(true);
+    } else if (!codec_->output_enabled()) {
+        codec_->EnableOutput(true);
+    }
+    esp_timer_stop(audio_power_timer_);
+    esp_timer_start_periodic(audio_power_timer_, AUDIO_POWER_CHECK_INTERVAL_MS * 1000);
+}
 
 void AudioService::PlaySound(const std::string_view& ogg) {
     if (!codec_->output_enabled()) {
@@ -847,7 +895,9 @@ void AudioService::CheckAndUpdateAudioPowerState() {
     }
     if (output_elapsed > AUDIO_POWER_TIMEOUT_MS && codec_->output_enabled()) {
         // Keep TX clock when duplex RX is active; otherwise RX may stall on some boards.
-        if (!(codec_->duplex() && codec_->input_enabled())) {
+        // 本地播放器占用输出时也不能关。
+        if (!(codec_->duplex() && codec_->input_enabled()) &&
+            (output_ == nullptr || !output_->LocalActive())) {
             codec_->EnableOutput(false);
         }
     }
