@@ -48,6 +48,7 @@ void vEventGroupDelete(EventGroupHandle_t g) {
 
 struct WebSocket {
     EventGroupHandle_t group;
+    explicit WebSocket(EventGroupHandle_t g) : group(g) {}
     ~WebSocket() {
         // Simulates an in-flight receive callback firing while the transport stops.
         assert(group != nullptr && group->alive);
@@ -68,7 +69,7 @@ int main() {
     {
         WebsocketProtocol proto;
         proto.event_group_handle_ = &group;
-        proto.websocket_ = std::make_shared<WebSocket>(WebSocket{&group});
+        proto.websocket_ = std::make_shared<WebSocket>(&group);
     }
     assert(!group.alive);
     assert(g_events.size() == 2);
