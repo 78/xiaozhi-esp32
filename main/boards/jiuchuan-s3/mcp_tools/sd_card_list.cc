@@ -133,17 +133,39 @@ std::string BoardMcpTool::TrimSpace(const std::string& s)
 
 // ---- self.sdcard.list ----
 
+/// @brief 列出 TF 卡目录内容（MCP 工具 self.sdcard.list）
+/// @param properties path: 目录路径（默认 "/"）；index: 分页起始下标（默认 0）
+/// @return 始终返回 JSON 对象，其中 `status` 标明结果：
+///         - status: "成功" / "未挂载" / "路径不存在" / "内存不足"
+///         仅 status 为 "成功" 时有以下字段：
+///         - path: 入参 path 原样回显
+///         - entries: 字符串数组，相对挂载点的完整路径（目录以 '/' 结尾），
+///                    隐藏固件索引文件，可直接回填给 self.sdcard.play
+///         - count: 过滤后实际写入 entries 的条目数
+///         - more: 是否因 4KB 缓冲上限被截断；true 时需带 next 继续翻页
+///         - next: 仅 more 为 true 时存在，下一页的 index（index + ListDir 原始条数）
+///         - categories: 仅根目录存在，[{name, path, songs}] 音乐类别列表
+///         - say: 仅根目录存在，固件拼好的中文播报句（"卡里有…，你想听哪一类？"
+///                或 "卡里还没有音乐文件。"）
 ToolResult BoardMcpTool::HandleSdCardList(const PropertyList& properties)
 {
+    CJsonUniquePtr result(cJSON_CreateObject());
+    if (result == nullptr) {
+        return std::unexpected("内存不足");
+    }
+
     if (!sd_card_.IsMounted()) {
-        return std::unexpected("TF card is not mounted");
+        cJSON_AddStringToObject(result.get(), "status", "未挂载");
+        return result.release();
     }
 
     const std::string path = properties["path"].value<std::string>();
     const int index = properties["index"].value<int>();
 
     if (!sd_card_.Exists(path)) {
-        return std::unexpected("No such directory on the TF card: " + path);
+        cJSON_AddStringToObject(result.get(), "status", "路径不存在");
+        cJSON_AddStringToObject(result.get(), "path", path.c_str());
+        return result.release();
     }
 
     // 一次最多 4 KB
@@ -151,10 +173,7 @@ ToolResult BoardMcpTool::HandleSdCardList(const PropertyList& properties)
     size_t count = 0;
     const bool more = sd_card_.ListDir(path, entries_json, kReadBufferSize, count, static_cast<size_t>(index));
 
-    CJsonUniquePtr result(cJSON_CreateObject());
-    if (result == nullptr) {
-        return std::unexpected("Out of memory");
-    }
+    bool oom = false;
     cJSON_AddStringToObject(result.get(), "path", path.c_str());
     cJSON_AddBoolToObject(result.get(), "more", more);
     if (more) {
@@ -195,7 +214,11 @@ ToolResult BoardMcpTool::HandleSdCardList(const PropertyList& properties)
         cJSON_AddNumberToObject(result.get(), "count", static_cast<double>(kept));
         if (filtered != nullptr) {
             cJSON_AddItemToObject(result.get(), "entries", filtered.release());
+        } else {
+            oom = true;
         }
+    } else {
+        oom = true;
     }
 
     // 根目录顺带把音乐类别报出来 —— 这是"有哪些音乐"的唯一入口，
@@ -207,6 +230,9 @@ ToolResult BoardMcpTool::HandleSdCardList(const PropertyList& properties)
         const auto cats = index.List();
 
         CJsonUniquePtr arr(cJSON_CreateArray());
+        if (arr == nullptr) {
+            oom = true;
+        }
         std::string say;
         if (cats.empty()) {
             say = "卡里还没有音乐文件。";
@@ -242,5 +268,6 @@ ToolResult BoardMcpTool::HandleSdCardList(const PropertyList& properties)
         }
         cJSON_AddStringToObject(result.get(), "say", say.c_str());
     }
+    cJSON_AddStringToObject(result.get(), "status", oom ? "内存不足" : "成功");
     return result.release();
 }

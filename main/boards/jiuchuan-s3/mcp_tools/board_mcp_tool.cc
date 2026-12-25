@@ -65,7 +65,10 @@ void BoardMcpTool::RegisterSdCardListTool()
         "self.sdcard.list",
         R"(Look inside the device's TF card.
                 Reply JSON fields / status:
-                - `path`: the queried directory, relative to the mount point ("/" is the root).
+                - `status`: "成功" (success), or one of "未挂载" (TF card is not mounted),
+                  "路径不存在" (path does not exist on the card), "内存不足" (out of memory).
+                  All other fields below are present only when `status` is "成功".
+                - `path`: the requested directory, echoed as given ("/" is the root).
                 - `entries`: array of full paths relative to /sdcard (folders end with '/',
                   ready to pass to self.sdcard.play); firmware index files are hidden.
                 - `count`: number of entries kept in `entries`.
@@ -76,8 +79,6 @@ void BoardMcpTool::RegisterSdCardListTool()
                   `categories` is a list of {name, path, songs}; `say` is a ready-to-read
                   Chinese line ("卡里还没有音乐文件。" if no music, otherwise
                   "卡里有<category list>，你想听哪一类？").
-                If the TF card is not mounted or `path` does not exist, the tool returns an
-                error instead of the JSON above.
                 ANSWER "有哪些音乐" WITH path="/": read `say` out, stop, and let the user
                 choose; when they name one of these categories, call self.sdcard.play with
                 category=<name>.
