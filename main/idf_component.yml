@@ -174,3 +174,6 @@ dependencies:
   m5stack/m5pm1: ^1.0.7
 
   cube32esp/xpowerslib: ^0.3.3
+
+  # 九川 ESP32-S3 本地 SD 卡播放器依赖（仅 jiuchuan-s3 板级功能使用）
+  smallin/my-audio-player: ">=0.6.0"
