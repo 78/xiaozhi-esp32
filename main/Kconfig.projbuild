@@ -33,6 +33,16 @@ config CUSTOM_ASSETS_FILE
         The custom assets file to flash.
         It can be a local file relative to the project directory or a remote url.
 
+config XZ_ENABLE_NS
+    bool "Enable noise suppression (NS) after AEC"
+    default n
+    help
+      Adds a noise-suppression stage after AEC. It removes the residual echo/noise
+      bursts that AEC alone can leak, which otherwise can be mistaken by the server
+      for a user barge-in. The NS implementation (WebRTC or the deep NSNET2 model)
+      is selected under the ESP Speech Recognition menu, and NSNET2 is packaged into
+      the assets image by build_default_assets.py.
+
 choice
     prompt "Default Language"
     default LANGUAGE_EN_US
