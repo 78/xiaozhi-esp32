@@ -1,6 +1,9 @@
-# An MCP-based Chatbot
+# 小智 AI · 开源 ESP32 语音助手固件
 
 （中文 | [English](README.md) | [日本語](README_ja.md)）
+
+[![GitHub Stars](https://img.shields.io/github/stars/78/xiaozhi-esp32?style=social)](https://github.com/78/xiaozhi-esp32/stargazers)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 ## 介绍
 
@@ -10,13 +13,22 @@
 
 👉 [手工打造你的 AI 女友，新手入门教程【bilibili】](https://www.bilibili.com/video/BV1XnmFYLEJN/)
 
-小智 AI 聊天机器人作为一个语音交互入口，利用 Qwen / DeepSeek 等大模型的 AI 能力，通过 MCP 协议实现多端控制。
+[78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) 运行在适配的 ESP32 开发板上。开发板负责唤醒、收音、播放和控制本地设备，后端负责理解问题、生成回答。固件默认连接 [xiaozhi.me](https://xiaozhi.me)，需要联网，也可以按公开的通信协议接入自己的服务。
 
-<img src="docs/mcp-based-graph.jpg" alt="通过MCP控制万物" width="320">
+**可以用来做：**
+
+- 桌面语音助手、带屏幕表情的陪伴机器人
+- 毛绒玩具、故事机等会说话的玩具，支持热点和 [BluFi](docs/blufi_zh.md) 两种 Wi-Fi 配网方式
+- 具备 AEC 的硬件可实现实时全双工交互，详见[《音频处理与回声消除 AEC》](https://docs.xiaozhi.me/zh/development/audio-and-aec.html)
+- 通过设备端 MCP 控制音量、灯光、电机、GPIO 等，通过云端 MCP 扩展智能家居控制等能力
+
+- **还没选板** → [为小智选择硬件](https://docs.xiaozhi.me/zh/hardware/choosing-hardware.html)
+- **已有开发板** → [按板型和屏幕规格查固件](https://docs.xiaozhi.me/zh/firmware/downloads.html)
+- **想接自己的服务** → 查看通信协议（[WebSocket](docs/websocket_zh.md) · [MQTT + UDP](docs/mqtt-udp_zh.md) · [OTA](docs/ota_zh.md)）
 
 ## 近期更新
 
-- 项目现在要求 ESP-IDF v6.0.1 或以上版本，推荐使用 [ESP-IDF `release/v6.1`](https://github.com/espressif/esp-idf/tree/release/v6.1) 分支。不再支持 ESP-IDF 5.x。当前矩阵包含 171 个变体，其中 ESP32-S31 变体需要 IDF 6.1 或以上版本。
+- 项目现在要求 ESP-IDF v6.0.1 或以上版本，推荐使用 [ESP-IDF `release/v6.1`](https://github.com/espressif/esp-idf/tree/release/v6.1) 分支。不再支持 ESP-IDF 5.x。当前预编译固件下载清单见[最新发布页](https://github.com/78/xiaozhi-esp32/releases/latest)，其中 ESP32-S31 变体需要 IDF 6.1 或以上版本。
 - MQTT 和 BluFi 加密已迁移到 PSA Crypto，同时完成了 IDF 6 组件拆分及第三方依赖兼容处理。
 - 加固了音频流水线并发、MQTT/UDP 数据包校验和发布矩阵选择逻辑。
 - 使用 ESP-SR 2.4.7 时，ESP32-P4 Rev1 和 Rev3 均支持 IDF 6。
@@ -30,26 +42,20 @@
 - 声纹识别，识别当前说话人的身份 [3D Speaker](https://github.com/modelscope/3D-Speaker)
 - OLED / LCD 显示屏，支持表情和丰富的情绪呈现；部分硬件支持摄像头视觉输入
 - 电量显示与电源管理
-- 提供 38 种界面语言；语音提示优先使用本地化资源，缺失时自动回退到英文
+- 提供 41 种界面语言；语音提示优先使用本地化资源，缺失时自动回退到英文
 - 支持 ESP32、ESP32-C3、ESP32-C5、ESP32-C6、ESP32-S3、ESP32-P4 芯片平台
 - 支持热点和 BluFi 两种 Wi-Fi 配网方式
 - 通过设备端 MCP 实现设备控制（音量、灯光、电机、GPIO 等）
 - 通过云端 MCP 扩展大模型能力（智能家居控制、PC桌面操作、知识搜索、邮件收发等）
 - 自定义唤醒词、字体、表情与聊天背景，支持网页端在线修改 ([自定义Assets生成器](https://github.com/78/xiaozhi-assets-generator))
 
+<img src="docs/mcp-based-graph.jpg" alt="通过MCP控制万物" width="320">
+
 ## 硬件
 
-### 面包板手工制作实践
+### 已适配的成品开发板（仅展示部分）
 
-按步骤搭建请参考：
-
-👉 [ESP32-S3 面包板教程](https://docs.xiaozhi.me/zh/hardware/breadboard-esp32-s3.html)
-
-面包板效果图如下：
-
-![面包板效果图](docs/v1/wiring2.jpg)
-
-### 支持 138 个板卡目录、171 个固件发布变体（仅展示部分）
+预编译固件下载清单请查看[最新发布页](https://github.com/78/xiaozhi-esp32/releases/latest)，板型核对方法见[查找支持的开发板与变体](https://docs.xiaozhi.me/zh/hardware/supported-boards.html)。需要查看各开发板音频输入格式的人，可查阅 [docs/audio-codec-input-audit.md](docs/audio-codec-input-audit.md)。
 
 - <a href="https://oshwhub.com/li-chuang-kai-fa-ban/li-chuang-shi-zhan-pai-esp32-s3-kai-fa-ban" target="_blank" title="立创·实战派 ESP32-S3 开发板">立创·实战派 ESP32-S3 开发板</a>
 - <a href="https://github.com/espressif/esp-box" target="_blank" title="乐鑫 ESP32-S3-BOX-3">乐鑫 ESP32-S3-BOX-3</a>
@@ -103,6 +109,16 @@
   </a>
 </div>
 
+### 面包板手工制作实践
+
+按步骤搭建请参考：
+
+👉 [ESP32-S3 面包板教程](https://docs.xiaozhi.me/zh/hardware/breadboard-esp32-s3.html)
+
+面包板效果图如下：
+
+![面包板效果图](docs/v1/wiring2.jpg)
+
 ## 软件
 
 ### 固件烧录
@@ -141,6 +157,8 @@
 
 在个人电脑上部署服务器，可以参考以下第三方开源的项目：
 
+以下项目由社区开发者独立维护，仅供学习交流使用。
+
 - [xinnan-tech/xiaozhi-esp32-server](https://github.com/xinnan-tech/xiaozhi-esp32-server) Python 服务器
 - [joey-zhou/xiaozhi-esp32-server-java](https://github.com/joey-zhou/xiaozhi-esp32-server-java) Java 服务器
 - [AnimeAIChat/xiaozhi-server-go](https://github.com/AnimeAIChat/xiaozhi-server-go) Golang 服务器
@@ -150,9 +168,13 @@
 
 - [huangjunsen0406/py-xiaozhi](https://github.com/huangjunsen0406/py-xiaozhi) Python 客户端
 - [TOM88812/xiaozhi-android-client](https://github.com/TOM88812/xiaozhi-android-client) Android 客户端
-- [100askTeam/xiaozhi-linux](http://github.com/100askTeam/xiaozhi-linux) 百问科技提供的 Linux 客户端
+- [100askTeam/xiaozhi-linux](https://github.com/100askTeam/xiaozhi-linux) 百问科技提供的 Linux 客户端
 - [78/xiaozhi-sf32](https://github.com/78/xiaozhi-sf32) 思澈科技的蓝牙芯片固件
 - [QuecPython/solution-xiaozhiAI](https://github.com/QuecPython/solution-xiaozhiAI) 移远提供的 QuecPython 固件
+
+自定义资源工具：
+
+- [78/xiaozhi-assets-generator](https://github.com/78/xiaozhi-assets-generator) 自定义资源生成器（唤醒词、字体、表情、背景）
 
 ## 关于项目
 
@@ -163,6 +185,8 @@
 如果你有任何想法或建议，请随时提出 Issues 或加入 [Discord](https://discord.gg/C759fGMBcZ) 或 QQ 群：1034828326
 
 ## Star History
+
+如果小智对你有帮助，欢迎点页面右上角的 Star。
 
 <a href="https://star-history.com/#78/xiaozhi-esp32&Date">
  <picture>
