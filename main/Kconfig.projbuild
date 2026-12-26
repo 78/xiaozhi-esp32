@@ -1121,6 +1121,24 @@ config USE_SERVER_AEC
     help
         To work perperly, server-side AEC requires server support
 
+config USE_OIDO_LOCAL_TRANSCRIPT
+    bool "Offline English transcript of the user's speech (Oido, experimental)"
+    default n
+    depends on IDF_TARGET_ESP32S3 && SPIRAM && USE_AUDIO_PROCESSOR
+    help
+        Runs the Oido speech recognizer (https://github.com/lokutor-ai/oido) on the device
+        while it listens, and logs and shows the text of each English utterance. The audio
+        sent to the server is unchanged. Needs 8 MB of PSRAM (about 2.2 MB are used) and two
+        data partitions, "oido_model" (0x5B0000) and "oido_lm" (0x140000), e.g.
+        partitions/v2/16m_oido.csv; changing the partition table needs a full reflash.
+
+        Oido is pulled in as the managed component lokutor/oido; nothing is vendored here.
+        Its code is GPL-3.0-or-later, so firmware built with this option can only be
+        distributed under the GPL-3.0 terms. Its model files are CC BY-NC-SA 4.0 (non-commercial use only); enable
+        "Component config > Oido speech recognition > Download the Oido model files" to have
+        "idf.py flash" write them. Commercial products need a license from Lokutor
+        (https://lokutor.com).
+
 config USE_AUDIO_DEBUGGER
     bool "Enable Audio Debugger"
     default n

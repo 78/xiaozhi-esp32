@@ -129,6 +129,14 @@ void Application::Initialize() {
     callbacks.on_playback_progress = [this](uint32_t playback_id, uint32_t media_position_ms) {
         notify_player_.OnPlaybackProgress(playback_id, media_position_ms);
     };
+#if CONFIG_USE_OIDO_LOCAL_TRANSCRIPT
+    callbacks.on_local_transcript = [this](const std::string& text) {
+        ESP_LOGI(TAG, "Local transcript: %s", text.c_str());
+        Schedule([text]() {
+            Board::GetInstance().GetDisplay()->SetChatMessage("system", text.c_str());
+        });
+    };
+#endif
     audio_service_.SetCallbacks(callbacks);
 
     // Load local fonts, images and speech models before starting the network. A pending

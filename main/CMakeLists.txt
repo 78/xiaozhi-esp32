@@ -1040,6 +1040,11 @@ else()
     list(APPEND SOURCES "audio/wake_words/esp_wake_word.cc")
 endif()
 
+# Optional offline transcript of the user's speech (Oído, managed component lokutor/oido)
+if(CONFIG_USE_OIDO_LOCAL_TRANSCRIPT)
+    list(APPEND SOURCES "audio/oido_transcriber.cc")
+endif()
+
 # Auto Select Additional Sources
 if (CONFIG_USE_ESP_BLUFI_WIFI_PROVISIONING)
     list(APPEND SOURCES "boards/common/blufi.cpp")
@@ -1232,6 +1237,9 @@ endif()
 # on that target and keep other target builds unchanged.
 if(IDF_TARGET STREQUAL "esp32s3")
     list(APPEND MAIN_PRIV_REQUIRES_EXTRA esp_driver_usb_serial_jtag)
+endif()
+if(CONFIG_USE_OIDO_LOCAL_TRANSCRIPT)
+    list(APPEND MAIN_PRIV_REQUIRES_EXTRA lokutor__oido)
 endif()
 idf_component_register(SRCS ${SOURCES}
                     EMBED_FILES ${LANG_SOUNDS} ${COMMON_SOUNDS}
