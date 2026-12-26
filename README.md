@@ -24,6 +24,8 @@ This repository ([78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32)) is the
 - Realtime full-duplex voice interaction on AEC-capable hardware; see [Audio Service Architecture](main/audio/README.md) and [Audio Processing & Echo Cancellation](https://docs.xiaozhi.me/en/development/audio-and-aec.html)
 - Local device control (volume, LEDs, motors/servos, GPIO, etc.) via device-side MCP, plus smart home control and external capabilities via cloud-side MCP
 
+**Quick start:**
+
 - **Haven't chosen a board yet** → [Choose hardware for XiaoZhi](https://docs.xiaozhi.me/en/hardware/choosing-hardware.html)
 - **Already have a board** → [Find firmware by board and display variant](https://docs.xiaozhi.me/en/firmware/downloads.html)
 - **Connecting your own server** → View communication protocols ([MQTT + UDP](docs/mqtt-udp.md) production default · [WebSocket](docs/websocket.md) development & debugging · [OTA](docs/ota.md))

@@ -24,6 +24,8 @@
 - AEC対応ハードウェアではリアルタイム全二重対話が可能（詳細は [音声サービスアーキテクチャ](main/audio/README.md) および [音声処理とエコーキャンセレーション AEC（英語）](https://docs.xiaozhi.me/en/development/audio-and-aec.html) を参照）
 - デバイス側MCPによるローカル制御（音量、LED、モーター/サーボ、GPIOなど）と、クラウド側MCPによるスマートホーム制御などの機能拡張
 
+**クイックスタート：**
+
 - **まだボードを選んでいない** → [ハードウェアの選び方（英語）](https://docs.xiaozhi.me/en/hardware/choosing-hardware.html)
 - **すでに開発ボードを持っている** → [ボード型番と画面仕様からファームウェアを探す（英語）](https://docs.xiaozhi.me/en/firmware/downloads.html)
 - **独自のサーバーに接続したい** → 通信プロトコルを確認する（[MQTT + UDP](docs/mqtt-udp.md) 本番環境デフォルト · [WebSocket](docs/websocket.md) 開発・デバッグ用 · [OTA](docs/ota.md)）

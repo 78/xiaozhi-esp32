@@ -24,6 +24,8 @@
 - 具备 AEC 的硬件可实现实时全双工交互，详见[《音频处理与回声消除 AEC》](https://docs.xiaozhi.me/zh/development/audio-and-aec.html)
 - 通过设备端 MCP 控制音量、灯光、电机、GPIO 等，通过云端 MCP 扩展智能家居控制等能力
 
+**快速开始：**
+
 - **还没选板** → [为小智选择硬件](https://docs.xiaozhi.me/zh/hardware/choosing-hardware.html)
 - **已有开发板** → [按板型和屏幕规格查固件](https://docs.xiaozhi.me/zh/firmware/downloads.html)
 - **想接自己的服务** → 查看通信协议（[MQTT + UDP](docs/mqtt-udp_zh.md) 生产环境默认 · [WebSocket](docs/websocket_zh.md) 开发与调试 · [OTA](docs/ota_zh.md)）
