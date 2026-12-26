@@ -1913,6 +1913,14 @@ class CliTests(unittest.TestCase):
             "  - variant-b\n",
         )
 
+    def test_non_build_modes_reject_wake_word_display_name(self):
+        for mode in ("--list-boards", "--list-languages", "--list-wake-words", "--select-changed"):
+            with self.subTest(mode=mode), contextlib.redirect_stderr(io.StringIO()) as error:
+                with self.assertRaises(SystemExit) as raised:
+                    build.main([mode, "--wake-word-display-name", "Hello"])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn(mode, error.getvalue())
+
     def test_list_languages_supports_json(self):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
