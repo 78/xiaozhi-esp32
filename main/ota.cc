@@ -397,6 +397,9 @@ bool Ota::Upgrade(const std::string& firmware_url, std::function<void(int progre
         auto ret = http->Read(buffer + buffer_offset, PAGE_SIZE - buffer_offset);
         if (!ret) {
             ESP_LOGE(TAG, "Failed to read HTTP data: %s", ret.error().ToString().c_str());
+            if (image_header_checked) {
+                esp_ota_abort(update_handle);
+            }
             heap_caps_free(buffer);
             return false;
         }
