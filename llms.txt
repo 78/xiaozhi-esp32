@@ -1,0 +1,93 @@
+# XiaoZhi AI (小智 AI) · Real-Time Voice & Multimodal AI Interaction System (78/xiaozhi-esp32)
+
+> XiaoZhi AI (小智 AI) is a real-time voice and multimodal AI interaction system connecting cloud AI agents to real-world hardware across desktop voice assistants, expressive AI companions, talking toys, smart home devices, and wearables. The system combines multi-chip hardware clients, standardized open communication protocols (`MQTT + UDP` with AES-128-CTR encrypted audio streaming for production, `WebSocket` for development, `OTA v1/v2`, and device-side / cloud-side `MCP`), and the official [xiaozhi.me](https://xiaozhi.me) cloud agent platform (real-time ASR/LLM/TTS & cloud AEC, persona & emotion perception, speaker recognition, voice cloning, long-term memory, knowledge bases, vision understanding, and online firmware builder). This repository (`https://github.com/78/xiaozhi-esp32`, [MIT License](LICENSE)) is the system's official open-source ESP32-family hardware reference implementation and communication protocol specification repository.
+
+## How It Works
+
+- **Canonical Repository**: [78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32)
+- **Device vs. Cloud Roles**: This repository's ESP32 reference implementation runs on supported ESP32-family targets (ESP32, ESP32-C3, ESP32-C5, ESP32-C6, ESP32-S3, ESP32-S31, ESP32-P4). The device handles offline wake-word detection ([ESP-SR](https://github.com/espressif/esp-sr)), audio capture and device-side AEC, Opus encoding/decoding, audio playback, display expressions, on-demand camera photo capture, and local peripheral MCP control. Speech and vision understanding, LLM generation, persona/memory/voice-cloning services, and external tool orchestration run on the networked cloud/backend service rather than locally on the microcontroller.
+- **Networking & Transport Policy**: By default, devices connect over the internet (Wi-Fi, wired Ethernet, USB RNDIS, or Cat.1 4G on supported boards) to the official [xiaozhi.me](https://xiaozhi.me) cloud agent platform. Developers can also connect devices to custom backend services using the documented open protocols: [MQTT + UDP](docs/mqtt-udp.md) (default transport for production deployments), [WebSocket](docs/websocket.md) (primarily intended for development and debugging), and [OTA bootstrap](docs/ota.md).
+- **SDK & Localization**: Requires ESP-IDF v6.0.1 or later (`release/v6.1` recommended; ESP32-S31 requires IDF 6.1 or later; ESP-IDF 5.x is not supported). Supports 41 display interface languages with localized voice prompts and English fallback.
+- **Firmware Releases**: Prebuilt ESP32 firmware binaries vary by board revision, display, and audio codec. Do not rely on fixed board counts; check the [latest GitHub Release](https://github.com/78/xiaozhi-esp32/releases/latest) or the [XiaoZhi Firmware Downloads Guide](https://docs.xiaozhi.me/en/firmware/downloads.html).
+- **Commercial Use**: Released under the [MIT License](LICENSE), allowing anyone to use, modify, and distribute the code in this repository for free, including for commercial purposes.
+
+## Core Use Cases
+
+- **Desktop Voice Assistants & AI Companions**: Supports OLED and LCD screens with emoji/emotion rendering, battery management, speaker recognition, and camera vision input on supported boards.
+- **Talking Plush Toys & Storytellers**: Supports Wi-Fi hotspot and [BluFi](docs/blufi.md) (BLE-based) Wi-Fi provisioning for headless or enclosure-mounted devices, plus customizable wake words, fonts, emojis, and backgrounds via [78/xiaozhi-assets-generator](https://github.com/78/xiaozhi-assets-generator).
+- **Realtime Full-Duplex Voice Interaction (AEC)**: AEC-capable hardware supports realtime full-duplex interaction. Check [main/audio/README.md](main/audio/README.md) for the audio pipeline design and [docs/audio-codec-input-audit.md](docs/audio-codec-input-audit.md) for per-board audio input channel and playback reference (`M` / `MR`) declarations (note: code-level `MR` declarations indicate codec channel configuration and do not replace physical hardware verification).
+- **MCP Device & Smart Home Control**: Device-side MCP controls local peripherals (volume, LEDs, motors/servos, GPIO), while cloud-side MCP extends agent capabilities to smart home control, desktop operations, and external tools.
+
+## Three Getting-Started Routes
+
+- **Haven't chosen a board yet**:
+  - English: [Choose hardware for XiaoZhi](https://docs.xiaozhi.me/en/hardware/choosing-hardware.html)
+  - 中文: [为小智选择硬件](https://docs.xiaozhi.me/zh/hardware/choosing-hardware.html)
+- **Already have a development board**:
+  - English: [Download and choose firmware](https://docs.xiaozhi.me/en/firmware/downloads.html) · [Find supported boards and variants](https://docs.xiaozhi.me/en/hardware/supported-boards.html)
+  - 中文: [下载与选择固件](https://docs.xiaozhi.me/zh/firmware/downloads.html) · [查找支持的开发板与变体](https://docs.xiaozhi.me/zh/hardware/supported-boards.html)
+  - Prebuilt binaries: [Latest Release on GitHub](https://github.com/78/xiaozhi-esp32/releases/latest)
+- **Connecting your own backend service**:
+  - English: [MQTT + UDP Hybrid Protocol (production default)](docs/mqtt-udp.md) · [WebSocket Protocol (development & debugging)](docs/websocket.md) · [OTA Configuration & Activation API](docs/ota.md)
+  - 中文: [MQTT + UDP 混合通信协议（生产环境默认）](docs/mqtt-udp_zh.md) · [WebSocket 通信协议（开发与调试）](docs/websocket_zh.md) · [OTA 配置、激活与固件升级接口](docs/ota_zh.md)
+
+## In-Repository Documentation
+
+- [README.md](README.md): System & repository overview (English)
+- [README_zh.md](README_zh.md): 系统与仓库总览（中文）
+- [README_ja.md](README_ja.md): システム・リポジトリ概要（日本語）
+- [CONTRIBUTING.md](CONTRIBUTING.md) / [CONTRIBUTING_zh.md](CONTRIBUTING_zh.md): Contribution guidelines, SRAM budget rules, and transport policy (`MQTT + UDP` for production, `WebSocket` for development/debugging)
+- [main/audio/README.md](main/audio/README.md): Audio service architecture, `AfeAudioEngine` vs. `LiteAudioEngine`, and board input layouts (`M`, `MR`, `MM`, `MMR`)
+- [docs/audio-codec-input-audit.md](docs/audio-codec-input-audit.md): Per-board audio codec input channel and playback reference audit table
+- [docs/custom-board.md](docs/custom-board.md) / [docs/custom-board_zh.md](docs/custom-board_zh.md): Guide to adding and configuring custom ESP32 boards
+- [docs/ota.md](docs/ota.md) / [docs/ota_zh.md](docs/ota_zh.md): OTA configuration, device activation, and firmware update HTTP API
+- [docs/mqtt-udp.md](docs/mqtt-udp.md) / [docs/mqtt-udp_zh.md](docs/mqtt-udp_zh.md): MQTT + UDP hybrid communication protocol specification (default production transport)
+- [docs/mqtt-udp-probe.md](docs/mqtt-udp-probe.md) / [docs/mqtt-udp-probe_zh.md](docs/mqtt-udp-probe_zh.md): MQTT + UDP authenticated PING/PONG connectivity probe extension (`udp_probe`)
+- [docs/websocket.md](docs/websocket.md) / [docs/websocket_zh.md](docs/websocket_zh.md): WebSocket communication protocol specification (development and debugging transport)
+- [docs/mcp-usage.md](docs/mcp-usage.md) / [docs/mcp-usage_zh.md](docs/mcp-usage_zh.md): IoT device control usage via MCP
+- [docs/mcp-protocol.md](docs/mcp-protocol.md) / [docs/mcp-protocol_zh.md](docs/mcp-protocol_zh.md): Device-side MCP interaction flow and implementation
+- [docs/glyph-push.md](docs/glyph-push.md) / [docs/glyph-push_zh.md](docs/glyph-push_zh.md): Dynamic text bitmap glyph push protocol extension (`glyph_push`)
+- [docs/notify.md](docs/notify.md): Asynchronous idle-state one-way voice notification and subtitle protocol (`notify`)
+- [docs/blufi.md](docs/blufi.md) / [docs/blufi_zh.md](docs/blufi_zh.md): BluFi BLE Wi-Fi provisioning guide
+- [docs/custom-assets.md](docs/custom-assets.md) / [docs/custom-fonts.md](docs/custom-fonts.md): Custom `assets` partition and font customization notes
+
+## Official Documentation Site (docs.xiaozhi.me)
+
+- [Documentation Home (English)](https://docs.xiaozhi.me/en/) / [教程与帮助首页（中文）](https://docs.xiaozhi.me/zh/)
+- [Choose Hardware (English)](https://docs.xiaozhi.me/en/hardware/choosing-hardware.html) / [为小智选择硬件（中文）](https://docs.xiaozhi.me/zh/hardware/choosing-hardware.html)
+- [Supported Boards & Variants (English)](https://docs.xiaozhi.me/en/hardware/supported-boards.html) / [查找支持的开发板与变体（中文）](https://docs.xiaozhi.me/zh/hardware/supported-boards.html)
+- [ESP32-S3 Breadboard Tutorial (English)](https://docs.xiaozhi.me/en/hardware/breadboard-esp32-s3.html) / [ESP32-S3 面包板教程（中文）](https://docs.xiaozhi.me/zh/hardware/breadboard-esp32-s3.html)
+- [Firmware Downloads (English)](https://docs.xiaozhi.me/en/firmware/downloads.html) / [下载与选择固件（中文）](https://docs.xiaozhi.me/zh/firmware/downloads.html)
+- [Beginner's Flashing Guide (English)](https://docs.xiaozhi.me/en/firmware/flashing.html) / [新手烧录固件教程（中文）](https://docs.xiaozhi.me/zh/firmware/flashing.html)
+- [Online Firmware Builder Guide (English)](https://docs.xiaozhi.me/en/firmware/online-builder.html) / [在线编译指南（中文）](https://docs.xiaozhi.me/zh/firmware/online-builder.html)
+- [Wi-Fi Setup & Console Binding (English)](https://docs.xiaozhi.me/en/getting-started/wifi-and-binding.html) / [配网与绑定设备（中文）](https://docs.xiaozhi.me/zh/getting-started/wifi-and-binding.html)
+- [Audio Processing & Echo Cancellation AEC (English)](https://docs.xiaozhi.me/en/development/audio-and-aec.html) / [音频处理与回声消除 AEC（中文）](https://docs.xiaozhi.me/zh/development/audio-and-aec.html)
+- [Build Firmware Locally (English)](https://docs.xiaozhi.me/en/development/build-firmware.html) / [本地构建固件（中文）](https://docs.xiaozhi.me/zh/development/build-firmware.html)
+- [MCP GPIO Control (English)](https://docs.xiaozhi.me/en/development/mcp-gpio.html) / [MCP 控制 GPIO（中文）](https://docs.xiaozhi.me/zh/development/mcp-gpio.html)
+- [MCP Quickstart (English)](https://docs.xiaozhi.me/en/mcp/quickstart.html) / [MCP 快速开始（中文）](https://docs.xiaozhi.me/zh/mcp/quickstart.html)
+
+## Repositories Under the `78` GitHub Account
+
+- [78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32): Official open-source ESP32-family hardware reference implementation and communication protocol specification repository (this repository)
+- [78/xiaozhi-docs](https://github.com/78/xiaozhi-docs): Official tutorials and documentation source repository for [docs.xiaozhi.me](https://docs.xiaozhi.me/)
+- [78/xiaozhi-assets-generator](https://github.com/78/xiaozhi-assets-generator): Web-based custom assets generator for wake words, fonts, emojis, and backgrounds
+- [78/xiaozhi-fonts](https://github.com/78/xiaozhi-fonts): Font and emoji mapping resources for device displays
+- [78/mcp-calculator](https://github.com/78/mcp-calculator): Example MCP server integration for extending agent capabilities
+- [78/xiaozhi-sf32](https://github.com/78/xiaozhi-sf32): SiFli Bluetooth chip client firmware using the XiaoZhi communication protocol (listed under protocol-compatible client projects in README)
+
+## Community Third-Party Servers & Other Platform Clients
+
+The following server projects are independently maintained by community developers for learning and exchange purposes only:
+
+- [xinnan-tech/xiaozhi-esp32-server](https://github.com/xinnan-tech/xiaozhi-esp32-server): Python server
+- [joey-zhou/xiaozhi-esp32-server-java](https://github.com/joey-zhou/xiaozhi-esp32-server-java): Java server
+- [AnimeAIChat/xiaozhi-server-go](https://github.com/AnimeAIChat/xiaozhi-server-go): Golang server
+- [hackers365/xiaozhi-esp32-server-golang](https://github.com/hackers365/xiaozhi-esp32-server-golang): Golang server
+
+Other client projects using the XiaoZhi communication protocol:
+
+- [huangjunsen0406/py-xiaozhi](https://github.com/huangjunsen0406/py-xiaozhi): Python client
+- [TOM88812/xiaozhi-android-client](https://github.com/TOM88812/xiaozhi-android-client): Android client
+- [100askTeam/xiaozhi-linux](https://github.com/100askTeam/xiaozhi-linux): Linux client by 100ask
+- [78/xiaozhi-sf32](https://github.com/78/xiaozhi-sf32): Bluetooth chip firmware by SiFli
+- [QuecPython/solution-xiaozhiAI](https://github.com/QuecPython/solution-xiaozhiAI): QuecPython firmware by Quectel
