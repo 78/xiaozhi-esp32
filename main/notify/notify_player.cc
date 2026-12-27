@@ -144,7 +144,7 @@ void NotifyPlayer::OnPlaybackDrained() {
     uint32_t media_position_ms = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!active_) {
+        if (!active_ || !audio_service_.IsPlaybackIdle()) {
             return;
         }
         playback_drained_ = true;
@@ -276,7 +276,7 @@ void NotifyPlayer::WorkerTask() {
                 callback = CompleteLocked(completed_playback_id);
             } else {
                 http_finished_ = true;
-                if (playback_drained_) {
+                if (playback_drained_ && audio_service_.IsPlaybackIdle()) {
                     callback = CompleteLocked(completed_playback_id);
                     report_success = true;
                 }
