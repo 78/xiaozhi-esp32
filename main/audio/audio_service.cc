@@ -424,7 +424,6 @@ void AudioService::OpusCodecTask() {
                 esp_audio_dec_info_t dec_info = {};
                 std::unique_lock<std::mutex> decoder_lock(decoder_mutex_);
                 auto ret = esp_opus_dec_decode(opus_decoder_, &raw, &out_frame, &dec_info);
-                decoder_lock.unlock();
                 if (ret == ESP_AUDIO_ERR_OK) {
                     task.pcm.resize(out_frame.decoded_size / sizeof(int16_t));
                     if (decoder_sample_rate_ != codec_->output_sample_rate() &&
@@ -440,8 +439,10 @@ void AudioService::OpusCodecTask() {
                         resampled.resize(actual_output);
                         task.pcm = std::move(resampled);
                     }
+                    decoder_lock.unlock();
                     decoded = true;
                 } else {
+                    decoder_lock.unlock();
                     ESP_LOGE(TAG, "Failed to decode audio after resize, error code: %d", ret);
                 }
             } else {
@@ -536,6 +537,11 @@ void AudioService::OpusCodecTask() {
 }
 
 void AudioService::SetDecodeSampleRate(int sample_rate, int frame_duration) {
+    if (sample_rate <= 0 || frame_duration <= 0) {
+        ESP_LOGE(TAG, "Invalid decode audio params: sample_rate=%d frame_duration=%d",
+                 sample_rate, frame_duration);
+        return;
+    }
     if (opus_decoder_ != nullptr && decoder_sample_rate_ == sample_rate &&
         decoder_duration_ms_ == frame_duration) {
         return;
@@ -544,6 +550,10 @@ void AudioService::SetDecodeSampleRate(int sample_rate, int frame_duration) {
     if (opus_decoder_ != nullptr) {
         esp_opus_dec_close(opus_decoder_);
         opus_decoder_ = nullptr;
+    }
+    if (output_resampler_ != nullptr) {
+        esp_ae_rate_cvt_close(output_resampler_);
+        output_resampler_ = nullptr;
     }
     decoder_sample_rate_ = 0;
     decoder_duration_ms_ = 0;
@@ -559,16 +569,11 @@ void AudioService::SetDecodeSampleRate(int sample_rate, int frame_duration) {
     decoder_sample_rate_ = sample_rate;
     decoder_duration_ms_ = frame_duration;
     decoder_frame_size_ = decoder_sample_rate_ / 1000 * frame_duration;
-    decoder_lock.unlock();
 
     auto codec = Board::GetInstance().GetAudioCodec();
     if (decoder_sample_rate_ != codec->output_sample_rate()) {
         ESP_LOGI(TAG, "Resampling audio from %d to %d", decoder_sample_rate_,
                  codec->output_sample_rate());
-        if (output_resampler_ != nullptr) {
-            esp_ae_rate_cvt_close(output_resampler_);
-            output_resampler_ = nullptr;
-        }
         esp_ae_rate_cvt_cfg_t output_resampler_cfg =
             RATE_CVT_CFG(decoder_sample_rate_, codec->output_sample_rate(), ESP_AUDIO_MONO);
         auto resampler_ret = esp_ae_rate_cvt_open(&output_resampler_cfg, &output_resampler_);
