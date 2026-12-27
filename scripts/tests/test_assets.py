@@ -302,8 +302,10 @@ class AssetsTest(unittest.TestCase):
                 partition_data.assign(std::istreambuf_iterator<char>(input), {});
                 partition_data.resize(65536);
                 auto& assets = Assets::GetInstance();
-                assert(assets.partition_valid());
-                bool applied = assets.Apply(mode != "lcd-no-refresh");
+                if (mode != "invalid") {
+                    assert(assets.partition_valid());
+                }
+                bool applied = assets.partition_valid() && assets.Apply(mode != "lcd-no-refresh");
                 std::cout << "{\"applied\":" << applied
                           << ",\"model_loads\":" << model_loads
                           << ",\"model_sets\":" << model_sets
@@ -390,6 +392,48 @@ class AssetsTest(unittest.TestCase):
                 self.assertEqual(result["applied"], 0)
                 self.assertEqual(result["model_loads"], 0)
                 self.assertEqual(result["ui_calls"], 0)
+
+
+    def apply_raw_payload(self, mode, file_count, payload):
+        fixture = Path(self.directory.name) / "assets.bin"
+        fixture.write_bytes(
+            struct.pack("<III", file_count, sum(payload) & 0xFFFF, len(payload)) + payload
+        )
+        result = subprocess.run([str(self.executable), mode, str(fixture)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_rejects_malformed_asset_table_with_valid_checksum(self):
+        # 1. stored_files exceeds payload length
+        self.assertEqual(self.apply_raw_payload("invalid", 10, b"x" * 16)["applied"], 0)
+
+        # 2. empty asset name
+        table = struct.pack("<32sIIHH", b"", 4, 0, 0, 0)
+        data = b"ZZtest"
+        self.assertEqual(self.apply_raw_payload("invalid", 1, table + data)["applied"], 0)
+
+        # 3. missing 2-byte 'ZZ' magic room (offset + size == data_bytes)
+        table = struct.pack("<32sIIHH", b"index.json", 6, 0, 0, 0)
+        data = b"ZZtest"
+        self.assertEqual(self.apply_raw_payload("invalid", 1, table + data)["applied"], 0)
+
+        # 4. offset == data_bytes with zero size (would read 2 magic bytes past end)
+        table = struct.pack("<32sIIHH", b"index.json", 0, 6, 0, 0)
+        data = b"ZZtest"
+        self.assertEqual(self.apply_raw_payload("invalid", 1, table + data)["applied"], 0)
+
+    def test_accepts_exact_32_byte_filename_without_nul(self):
+        long_name = b"a" * 32
+        index_data = json.dumps({"version": 1, "srmodels": long_name.decode()}).encode()
+        files = [(b"index.json", index_data), (long_name, b"models")]
+        table, data = bytearray(), bytearray()
+        for name, contents in files:
+            table.extend(struct.pack("<32sIIHH", name, len(contents), len(data), 0, 0))
+            data.extend(b"ZZ" + contents)
+        result = self.apply_raw_payload("headless", len(files), table + data)
+        self.assertEqual(result["applied"], 1)
+        self.assertEqual(result["model_loads"], 1)
 
 
 if __name__ == "__main__":

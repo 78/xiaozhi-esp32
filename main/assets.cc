@@ -214,47 +214,41 @@ bool Assets::LvglStrategy::InitializePartition(Assets* assets) {
         return false;
     }
 
-    checksum_valid_ = true;
-
     const size_t max_files = stored_len / sizeof(mmap_assets_table);
     if (stored_files > max_files) {
         ESP_LOGE(TAG, "Asset file count (%lu) exceeds payload length (%lu)",
                  stored_files, stored_len);
         UnApplyPartition(assets);
         assets->partition_valid_ = false;
-        checksum_valid_ = false;
         return false;
     }
     const size_t table_bytes = static_cast<size_t>(stored_files) * sizeof(mmap_assets_table);
     const size_t data_bytes = stored_len - table_bytes;
+    constexpr size_t kAssetMagicSize = 2;
 
     for (uint32_t i = 0; i < stored_files; i++) {
         auto item = (const mmap_assets_table*)(mmap_root_ + 12 + i * sizeof(mmap_assets_table));
         const size_t name_len = strnlen(item->asset_name, sizeof(item->asset_name));
-        if (name_len == 0 || name_len == sizeof(item->asset_name)) {
-            ESP_LOGE(TAG, "Invalid or unterminated asset name at index %lu", i);
-            assets_.clear();
+        if (name_len == 0) {
+            ESP_LOGE(TAG, "Empty asset name at index %lu", i);
             UnApplyPartition(assets);
             assets->partition_valid_ = false;
-            checksum_valid_ = false;
             return false;
         }
         const size_t offset = static_cast<size_t>(item->asset_offset);
         const size_t size = static_cast<size_t>(item->asset_size);
-        if (offset > data_bytes || size > data_bytes - offset) {
-            ESP_LOGE(TAG, "Asset '%.*s' out of bounds (offset=%u size=%u data=%u)",
-                     static_cast<int>(name_len), item->asset_name,
-                     static_cast<unsigned int>(offset), static_cast<unsigned int>(size),
-                     static_cast<unsigned int>(data_bytes));
-            assets_.clear();
+        if (offset > data_bytes || data_bytes - offset < kAssetMagicSize ||
+            size > data_bytes - offset - kAssetMagicSize) {
+            ESP_LOGE(TAG, "Asset '%.*s' out of bounds (offset=%zu size=%zu data=%zu)",
+                     static_cast<int>(name_len), item->asset_name, offset, size, data_bytes);
             UnApplyPartition(assets);
             assets->partition_valid_ = false;
-            checksum_valid_ = false;
             return false;
         }
         assets_[std::string(item->asset_name, name_len)] =
             Asset{.size = size, .offset = 12 + table_bytes + offset};
     }
+    checksum_valid_ = true;
     return checksum_valid_;
 }
 
