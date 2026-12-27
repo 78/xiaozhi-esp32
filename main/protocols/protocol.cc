@@ -111,8 +111,17 @@ void Protocol::SendStopListening() {
 }
 
 void Protocol::SendMcpMessage(const std::string& payload) {
-    std::string message =
-        "{\"session_id\":\"" + session_id_ + "\",\"type\":\"mcp\",\"payload\":" + payload + "}";
+    static constexpr const char kPrefix[] = "{\"session_id\":\"";
+    static constexpr const char kMid[] = "\",\"type\":\"mcp\",\"payload\":";
+    static constexpr const char kSuffix[] = "}";
+    std::string message;
+    message.reserve(sizeof(kPrefix) - 1 + session_id_.size() + sizeof(kMid) - 1 +
+                    payload.size() + sizeof(kSuffix) - 1);
+    message.append(kPrefix, sizeof(kPrefix) - 1);
+    message.append(session_id_);
+    message.append(kMid, sizeof(kMid) - 1);
+    message.append(payload);
+    message.append(kSuffix, sizeof(kSuffix) - 1);
     SendText(message);
 }
 
