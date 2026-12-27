@@ -1,4 +1,4 @@
-"""Verify SetDecodeSampleRate recovers after a failed reopen and holds decoder_mutex_."""
+"""Verify SetDecodeSampleRate recovers after a failed reopen, releases output_resampler_, and rejects invalid params."""
 import importlib.util
 from pathlib import Path
 import shutil
@@ -25,9 +25,9 @@ def block(text, marker):
 
 
 class AudioDecoderReopenTest(unittest.TestCase):
-    def test_recovers_after_failed_open_under_decoder_mutex(self):
+    def test_recovers_after_failed_open_and_cleans_output_resampler(self):
         cc = (ROOT / 'main/audio/audio_service.cc').read_text(encoding='utf8')
-        method = block(cc, 'void AudioService::SetDecodeSampleRate(int sample_rate, int frame_duration)')
+        method = block(cc, 'bool AudioService::SetDecodeSampleRate(int sample_rate, int frame_duration)')
         code = r"""
 #include <cassert>
 #include <cstddef>
@@ -69,7 +69,10 @@ static bool is_locked_by_caller(std::mutex& m) {
 static std::mutex* g_decoder_mutex = nullptr;
 static int g_open_calls = 0;
 static int g_close_calls = 0;
+static int g_cvt_open_calls = 0;
+static int g_cvt_close_calls = 0;
 static int g_dummy_handle = 0;
+static int g_dummy_cvt_handle = 0;
 
 int esp_opus_dec_open(const esp_opus_dec_cfg_t* cfg, size_t, void** handle) {
     assert(g_decoder_mutex != nullptr && is_locked_by_caller(*g_decoder_mutex));
@@ -85,8 +88,16 @@ void esp_opus_dec_close(void*) {
     assert(g_decoder_mutex != nullptr && is_locked_by_caller(*g_decoder_mutex));
     ++g_close_calls;
 }
-int esp_ae_rate_cvt_open(const esp_ae_rate_cvt_cfg_t*, void** h) { *h = &g_dummy_handle; return 0; }
-void esp_ae_rate_cvt_close(void*) {}
+int esp_ae_rate_cvt_open(const esp_ae_rate_cvt_cfg_t*, void** h) {
+    assert(g_decoder_mutex != nullptr && !is_locked_by_caller(*g_decoder_mutex));
+    ++g_cvt_open_calls;
+    *h = &g_dummy_cvt_handle;
+    return 0;
+}
+void esp_ae_rate_cvt_close(void*) {
+    assert(g_decoder_mutex != nullptr && !is_locked_by_caller(*g_decoder_mutex));
+    ++g_cvt_close_calls;
+}
 
 struct AudioService {
     std::mutex decoder_mutex_;
@@ -95,7 +106,7 @@ struct AudioService {
     int decoder_sample_rate_ = 0;
     int decoder_duration_ms_ = 0;
     int decoder_frame_size_ = 0;
-    void SetDecodeSampleRate(int sample_rate, int frame_duration);
+    bool SetDecodeSampleRate(int sample_rate, int frame_duration);
 };
 
 @method
@@ -104,31 +115,51 @@ int main() {
     AudioService s;
     g_decoder_mutex = &s.decoder_mutex_;
 
-    // 1. Initial valid open succeeds.
-    s.SetDecodeSampleRate(16000, 60);
-    assert(s.opus_decoder_ != nullptr);
+    // 1. Initial valid open at native rate (16000) needs no resampler.
+    assert(s.SetDecodeSampleRate(16000, 60));
+    assert(s.opus_decoder_ != nullptr && s.output_resampler_ == nullptr);
     assert(s.decoder_sample_rate_ == 16000 && s.decoder_duration_ms_ == 60);
     assert(g_open_calls == 1 && g_close_calls == 0);
+    assert(g_cvt_open_calls == 0 && g_cvt_close_calls == 0);
     assert(!is_locked_by_caller(s.decoder_mutex_));
 
     // 2. Steady-state same parameters short-circuit without reopening.
-    s.SetDecodeSampleRate(16000, 60);
+    assert(s.SetDecodeSampleRate(16000, 60));
     assert(g_open_calls == 1 && g_close_calls == 0);
 
-    // 3. Invalid parameters fail open and clear cached parameters.
-    s.SetDecodeSampleRate(99999, 60);
-    assert(s.opus_decoder_ == nullptr);
-    assert(s.decoder_sample_rate_ == 0 && s.decoder_duration_ms_ == 0 && s.decoder_frame_size_ == 0);
+    // 3. Invalid non-positive params return false without disturbing active decoder.
+    assert(!s.SetDecodeSampleRate(0, 60));
+    assert(!s.SetDecodeSampleRate(-16000, 60));
+    assert(!s.SetDecodeSampleRate(16000, 0));
+    assert(!s.SetDecodeSampleRate(16000, -60));
+    assert(s.opus_decoder_ != nullptr && s.decoder_sample_rate_ == 16000);
+    assert(g_open_calls == 1 && g_close_calls == 0);
+
+    // 4. Switching to mismatched rate (24000) opens output_resampler_.
+    assert(s.SetDecodeSampleRate(24000, 60));
+    assert(s.opus_decoder_ != nullptr && s.output_resampler_ != nullptr);
     assert(g_open_calls == 2 && g_close_calls == 1);
+    assert(g_cvt_open_calls == 1 && g_cvt_close_calls == 0);
+
+    // 5. Switching back to native rate (16000) closes and nulls output_resampler_.
+    assert(s.SetDecodeSampleRate(16000, 60));
+    assert(s.opus_decoder_ != nullptr && s.output_resampler_ == nullptr);
+    assert(g_open_calls == 3 && g_close_calls == 2);
+    assert(g_cvt_open_calls == 1 && g_cvt_close_calls == 1);
+
+    // 6. Open resampler at 24000 again, then fail reopen with 99999 -> both cleared.
+    assert(s.SetDecodeSampleRate(24000, 60));
+    assert(s.output_resampler_ != nullptr && g_cvt_open_calls == 2);
+    assert(!s.SetDecodeSampleRate(99999, 60));
+    assert(s.opus_decoder_ == nullptr && s.output_resampler_ == nullptr);
+    assert(s.decoder_sample_rate_ == 0 && s.decoder_duration_ms_ == 0 && s.decoder_frame_size_ == 0);
+    assert(g_cvt_close_calls == 2);
     assert(!is_locked_by_caller(s.decoder_mutex_));
 
-    // 4. Subsequent valid packet with the previous (16000, 60) parameters must reopen.
-    s.SetDecodeSampleRate(16000, 60);
-    assert(s.opus_decoder_ != nullptr);
-    assert(s.decoder_sample_rate_ == 16000 && s.decoder_duration_ms_ == 60);
+    // 7. Subsequent valid packet recovers cleanly.
+    assert(s.SetDecodeSampleRate(16000, 60));
+    assert(s.opus_decoder_ != nullptr && s.output_resampler_ == nullptr);
     assert(s.decoder_frame_size_ == 960);
-    assert(g_open_calls == 3 && g_close_calls == 1);
-    assert(!is_locked_by_caller(s.decoder_mutex_));
     return 0;
 }
 """
