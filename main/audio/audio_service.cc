@@ -406,9 +406,11 @@ void AudioService::OpusCodecTask() {
             task.playback_id = packet->playback_id;
             task.media_position_ms = packet->media_position_ms;
 
-            SetDecodeSampleRate(packet->sample_rate, packet->frame_duration);
             bool decoded = false;
-            if (opus_decoder_ != nullptr) {
+            if (!SetDecodeSampleRate(packet->sample_rate, packet->frame_duration)) {
+                ESP_LOGE(TAG, "Audio decoder is not ready for sample_rate=%d frame_duration=%d",
+                         packet->sample_rate, packet->frame_duration);
+            } else if (opus_decoder_ != nullptr) {
                 task.pcm.resize(decoder_frame_size_);
                 esp_audio_dec_in_raw_t raw = {
                     .buffer = (uint8_t*)(packet->payload.data()),
@@ -424,8 +426,10 @@ void AudioService::OpusCodecTask() {
                 esp_audio_dec_info_t dec_info = {};
                 std::unique_lock<std::mutex> decoder_lock(decoder_mutex_);
                 auto ret = esp_opus_dec_decode(opus_decoder_, &raw, &out_frame, &dec_info);
+                decoder_lock.unlock();
                 if (ret == ESP_AUDIO_ERR_OK) {
                     task.pcm.resize(out_frame.decoded_size / sizeof(int16_t));
+                    // output_resampler_ is owned exclusively by OpusCodecTask().
                     if (decoder_sample_rate_ != codec_->output_sample_rate() &&
                         output_resampler_ != nullptr) {
                         uint32_t target_size = 0;
@@ -439,10 +443,8 @@ void AudioService::OpusCodecTask() {
                         resampled.resize(actual_output);
                         task.pcm = std::move(resampled);
                     }
-                    decoder_lock.unlock();
                     decoded = true;
                 } else {
-                    decoder_lock.unlock();
                     ESP_LOGE(TAG, "Failed to decode audio after resize, error code: %d", ret);
                 }
             } else {
@@ -536,24 +538,20 @@ void AudioService::OpusCodecTask() {
     ESP_LOGW(TAG, "Opus codec task stopped");
 }
 
-void AudioService::SetDecodeSampleRate(int sample_rate, int frame_duration) {
+bool AudioService::SetDecodeSampleRate(int sample_rate, int frame_duration) {
     if (sample_rate <= 0 || frame_duration <= 0) {
         ESP_LOGE(TAG, "Invalid decode audio params: sample_rate=%d frame_duration=%d",
                  sample_rate, frame_duration);
-        return;
+        return false;
     }
     if (opus_decoder_ != nullptr && decoder_sample_rate_ == sample_rate &&
         decoder_duration_ms_ == frame_duration) {
-        return;
+        return true;
     }
     std::unique_lock<std::mutex> decoder_lock(decoder_mutex_);
     if (opus_decoder_ != nullptr) {
         esp_opus_dec_close(opus_decoder_);
         opus_decoder_ = nullptr;
-    }
-    if (output_resampler_ != nullptr) {
-        esp_ae_rate_cvt_close(output_resampler_);
-        output_resampler_ = nullptr;
     }
     decoder_sample_rate_ = 0;
     decoder_duration_ms_ = 0;
@@ -563,24 +561,36 @@ void AudioService::SetDecodeSampleRate(int sample_rate, int frame_duration) {
     auto ret = esp_opus_dec_open(&opus_dec_cfg, sizeof(esp_opus_dec_cfg_t), &opus_decoder_);
     if (ret != ESP_AUDIO_ERR_OK || opus_decoder_ == nullptr) {
         opus_decoder_ = nullptr;
+        decoder_lock.unlock();
+        if (output_resampler_ != nullptr) {
+            esp_ae_rate_cvt_close(output_resampler_);
+            output_resampler_ = nullptr;
+        }
         ESP_LOGE(TAG, "Failed to create audio decoder, error code: %d", ret);
-        return;
+        return false;
     }
     decoder_sample_rate_ = sample_rate;
     decoder_duration_ms_ = frame_duration;
     decoder_frame_size_ = decoder_sample_rate_ / 1000 * frame_duration;
+    decoder_lock.unlock();
 
+    // output_resampler_ is owned exclusively by OpusCodecTask(); manage it outside decoder_mutex_.
+    if (output_resampler_ != nullptr) {
+        esp_ae_rate_cvt_close(output_resampler_);
+        output_resampler_ = nullptr;
+    }
     auto codec = Board::GetInstance().GetAudioCodec();
-    if (decoder_sample_rate_ != codec->output_sample_rate()) {
-        ESP_LOGI(TAG, "Resampling audio from %d to %d", decoder_sample_rate_,
+    if (sample_rate != codec->output_sample_rate()) {
+        ESP_LOGI(TAG, "Resampling audio from %d to %d", sample_rate,
                  codec->output_sample_rate());
         esp_ae_rate_cvt_cfg_t output_resampler_cfg =
-            RATE_CVT_CFG(decoder_sample_rate_, codec->output_sample_rate(), ESP_AUDIO_MONO);
+            RATE_CVT_CFG(sample_rate, codec->output_sample_rate(), ESP_AUDIO_MONO);
         auto resampler_ret = esp_ae_rate_cvt_open(&output_resampler_cfg, &output_resampler_);
         if (output_resampler_ == nullptr) {
             ESP_LOGE(TAG, "Failed to create output resampler, error code: %d", resampler_ret);
         }
     }
+    return true;
 }
 
 void AudioService::PushTaskToEncodeQueue(AudioTaskType type, std::vector<int16_t>&& pcm) {
