@@ -345,7 +345,11 @@ void McpServer::ReplyError(const McpRequestContext& context, const std::string& 
 
 void McpServer::GetToolsList(const McpRequestContext& context, const std::string& cursor,
                              bool list_user_only_tools, const ResponseSender& response_sender) {
+#if CONFIG_SPIRAM
     constexpr size_t kMaxPayloadSize = 8000;
+#else
+    constexpr size_t kMaxPayloadSize = 4000;
+#endif
     const size_t envelope_size = ResultPrefix(context).size() + 2;
     const std::string suffix = context.modern ? R"(],"ttlMs":60000,"cacheScope":"private")" : "]";
     std::vector<std::shared_ptr<McpTool>> tools;
