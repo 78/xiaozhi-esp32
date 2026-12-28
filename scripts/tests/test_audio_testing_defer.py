@@ -146,6 +146,7 @@ public:
     int64_t audio_testing_start_ms_ = 0;
     bool pending_audio_testing_start_ = false;
     bool pending_audio_testing_cue_ = false;
+    bool audio_testing_replaying_ = false;
     bool pending_listening_start_ = false;
     int listening_starts = 0;
 
@@ -278,7 +279,82 @@ void test_recording_start_waits_for_the_speaker_output() {
     assert(app.audio_service_.testing_enabled[0] == true);
 }
 
+// Replay status follows real playback drain rather than a recording-duration timer (#2508).
+void test_replay_status_follows_playback_drain() {
+    Application app;
+    fake_time_us = 5000 * 1000;
+    app.StartAudioTesting();
+    app.HandlePlaybackDrainedEvent();  // recording starts
+    fake_time_us += 3000 * 1000;
+    app.audio_service_.playback_idle = false;  // replay queued on stop
+    app.StopAudioTesting();
+    assert(app.GetDeviceState() == kDeviceStateWifiConfiguring);
+    assert(app.audio_testing_replaying_);
+    assert(Board::GetInstance().display.status == "AUDIO_TEST_PLAYBACK");
+    assert(Board::GetInstance().display.notification.empty());
+    // Hardware output not yet drained: status remains AUDIO_TEST_PLAYBACK.
+    app.audio_service_.playback_idle = true;
+    app.audio_service_.output_drained = false;
+    app.HandlePlaybackDrainedEvent();
+    assert(app.audio_testing_replaying_);
+    assert(Board::GetInstance().display.status == "AUDIO_TEST_PLAYBACK");
+    // Once playback drains, status returns to WIFI_CONFIG_MODE.
+    app.audio_service_.output_drained = true;
+    app.HandlePlaybackDrainedEvent();
+    assert(!app.audio_testing_replaying_);
+    assert(Board::GetInstance().display.status == "WIFI_CONFIG_MODE");
+}
+
+// Cancelling a pending restart while replay is still active must keep AUDIO_TEST_PLAYBACK
+// until the replay actually finishes (#2508).
+void test_cancelling_pending_restart_keeps_replay_status_until_drain() {
+    Application app;
+    app.audio_testing_replaying_ = true;
+    app.audio_service_.playback_idle = false;
+    app.StartAudioTesting();
+    assert(app.pending_audio_testing_cue_);
+    app.StopAudioTesting();
+    assert(app.GetDeviceState() == kDeviceStateWifiConfiguring);
+    assert(app.audio_testing_replaying_);
+    assert(Board::GetInstance().display.status == "AUDIO_TEST_PLAYBACK");
+    app.audio_service_.playback_idle = true;
+    app.HandlePlaybackDrainedEvent();
+    assert(!app.audio_testing_replaying_);
+    assert(Board::GetInstance().display.status == "WIFI_CONFIG_MODE");
+}
+
+// Short discarded recordings leave playback idle and return immediately to WIFI_CONFIG_MODE.
+void test_short_discarded_recording_clears_status_immediately() {
+    Application app;
+    fake_time_us = 5000 * 1000;
+    app.StartAudioTesting();
+    app.HandlePlaybackDrainedEvent();  // recording starts
+    fake_time_us += 500 * 1000;
+    app.audio_service_.playback_idle = true;  // short recording discarded
+    app.StopAudioTesting();
+    assert(!app.audio_testing_replaying_);
+    assert(Board::GetInstance().display.status == "WIFI_CONFIG_MODE");
+}
+
+// Cancelling during the cue sound must not show AUDIO_TEST_PLAYBACK even if cue is still playing.
+void test_cancelling_during_cue_does_not_show_replay_status() {
+    Application app;
+    app.StartAudioTesting();
+    app.audio_service_.playback_idle = false;  // cue still playing
+    app.StopAudioTesting();
+    assert(!app.audio_testing_replaying_);
+    assert(Board::GetInstance().display.status == "WIFI_CONFIG_MODE");
+}
+
 int main() {
+    reset_display();
+    test_replay_status_follows_playback_drain();
+    reset_display();
+    test_cancelling_pending_restart_keeps_replay_status_until_drain();
+    reset_display();
+    test_short_discarded_recording_clears_status_immediately();
+    reset_display();
+    test_cancelling_during_cue_does_not_show_replay_status();
     reset_display();
     test_stale_tick_does_not_stop_the_next_session();
     reset_display();
