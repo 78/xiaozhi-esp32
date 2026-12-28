@@ -190,6 +190,55 @@ int main(int argc, char** argv) {
     assert(argc == 2);
     std::string test = argv[1];
 
+    if (test == "activity_exits_active_sleep") {
+        wake_word_running = true;
+        PowerSaveTimer sleeping(160, 2, 5);
+        int entered = 0, exited = 0, requests = 0;
+        sleeping.OnEnterSleepMode([&]() { ++entered; });
+        sleeping.OnExitSleepMode([&]() { ++exited; });
+        sleeping.OnShutdownRequest([&]() { ++requests; });
+        sleeping.SetDeepSleepOnShutdown(0);
+        sleeping.SetEnabled(true);
+        Tick(2);
+        assert(entered == 1 && exited == 0 && light_sleep_enabled && !wake_word_running);
+        assert(requests == 0 && deep_sleep_calls.empty());
+        // Activity begins while already in sleep mode (e.g. OTA / assets upload):
+        // must wake immediately and never trigger shutdown/deep sleep while busy.
+        Application::GetInstance().idle = false;
+        Tick(10);
+        assert(exited == 1 && !light_sleep_enabled && wake_word_running && pm_min_freq == 160);
+        assert(requests == 0 && deep_sleep_calls.empty());
+        // Returning to idle starts a fresh countdown before sleeping and shutting down.
+        Application::GetInstance().idle = true;
+        Tick(1);
+        assert(entered == 1 && requests == 0);
+        Tick(1);
+        assert(entered == 2 && requests == 0);
+        Tick(2);
+        assert(requests == 0 && deep_sleep_calls.empty());
+        Tick(1);
+        assert(requests == 1 && deep_sleep_calls == std::vector<gpio_num_t>{0});
+        return 0;
+    }
+    if (test == "activity_during_sleep_rearms_shutdown") {
+        PowerSaveTimer sleeping(-1, 1, 3);
+        int entered = 0, exited = 0, requests = 0;
+        sleeping.OnEnterSleepMode([&]() { ++entered; });
+        sleeping.OnExitSleepMode([&]() { ++exited; });
+        sleeping.OnShutdownRequest([&]() { ++requests; });
+        sleeping.SetEnabled(true);
+        Tick(3);
+        assert(entered == 1 && exited == 0 && requests == 1);
+        Application::GetInstance().idle = false;
+        Tick(1);
+        assert(exited == 1 && requests == 1);
+        Application::GetInstance().idle = true;
+        Tick(2);
+        assert(entered == 2 && requests == 1);
+        Tick(1);
+        assert(requests == 2);
+        return 0;
+    }
     if (test == "disable_active_sleep" || test == "disable_dim_active_sleep") {
         wake_word_running = true;
         PowerSaveTimer sleeping(160, 1, 60);
@@ -418,6 +467,12 @@ int main(int argc, char** argv) {
 
     def test_busy_application_rearms_before_sleep(self):
         self.run_case("activity")
+
+    def test_busy_application_exits_active_sleep_and_blocks_shutdown(self):
+        self.run_case("activity_exits_active_sleep")
+
+    def test_busy_application_during_sleep_rearms_shutdown(self):
+        self.run_case("activity_during_sleep_rearms_shutdown")
 
     def test_reenable_is_noop_until_disabled(self):
         self.run_case("enable_transition")

@@ -116,12 +116,11 @@ void PowerSaveTimer::PowerSaveCheck() {
     }
 
     auto& app = Application::GetInstance();
-    if (!in_sleep_mode_ && !app.CanEnterSleepMode()) {
-        if (ticks_ > 0) {
+    if (!app.CanEnterSleepMode()) {
+        if (in_sleep_mode_ || ticks_ > 0) {
             ESP_LOGI(TAG, "Activity detected, power save timer reset");
         }
-        ticks_ = 0;
-        shutdown_requested_ = false;
+        WakeUp();
         return;
     }
 
