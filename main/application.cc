@@ -1033,16 +1033,25 @@ void Application::HandlePlaybackDrainedEvent() {
         pending_listening_start_ = false;
         StartListeningAudio();
     }
-    // Deferred audio testing start. Either the previous session's replay has
-    // drained and the cue can play now, or the cue itself has drained and
-    // recording can start without capturing the cue.
-    if (GetDeviceState() == kDeviceStateAudioTesting && audio_service_.IsPlaybackIdle()) {
-        if (pending_audio_testing_cue_) {
-            pending_audio_testing_cue_ = false;
-            PlayAudioTestingCue();
-        } else if (pending_audio_testing_start_) {
-            pending_audio_testing_start_ = false;
-            BeginAudioTestingRecording();
+    // Deferred audio testing start and replay status lifecycle. Either the
+    // previous session's replay has drained (so a pending cue can play, or the
+    // replay status can clear back to Wi-Fi config), or the cue itself has
+    // drained and recording can start without capturing the cue.
+    if (audio_service_.IsPlaybackIdle()) {
+        if (GetDeviceState() == kDeviceStateAudioTesting) {
+            if (pending_audio_testing_cue_) {
+                pending_audio_testing_cue_ = false;
+                audio_testing_replaying_ = false;
+                PlayAudioTestingCue();
+            } else if (pending_audio_testing_start_) {
+                pending_audio_testing_start_ = false;
+                BeginAudioTestingRecording();
+            }
+        } else if (audio_testing_replaying_) {
+            audio_testing_replaying_ = false;
+            if (GetDeviceState() == kDeviceStateWifiConfiguring) {
+                Board::GetInstance().GetDisplay()->SetStatus(Lang::Strings::WIFI_CONFIG_MODE);
+            }
         }
     }
 }
@@ -1062,6 +1071,7 @@ void Application::StartAudioTesting() {
 }
 
 void Application::PlayAudioTestingCue() {
+    audio_testing_replaying_ = false;
     // The cue sound must drain before recording starts (see
     // HandlePlaybackDrainedEvent), otherwise the replay would
     // contain the cue itself.
@@ -1084,14 +1094,12 @@ void Application::StopAudioTesting() {
     pending_audio_testing_cue_ = false;
     audio_service_.EnableAudioTesting(false);
     SetDeviceState(kDeviceStateWifiConfiguring);
-    auto display = Board::GetInstance().GetDisplay();
-    display->SetStatus(Lang::Strings::WIFI_CONFIG_MODE);
-    const int64_t session_ms = esp_timer_get_time() / 1000 - audio_testing_start_ms_;
     audio_testing_start_ms_ = 0;
-    if (recording_started && session_ms >= AUDIO_TESTING_MIN_DURATION_MS) {
-        display->ShowNotification(Lang::Strings::AUDIO_TEST_PLAYBACK,
-                                  static_cast<int>(session_ms) + 1500);
-    }
+    audio_testing_replaying_ =
+        (audio_testing_replaying_ || recording_started) && !audio_service_.IsPlaybackIdle();
+    Board::GetInstance().GetDisplay()->SetStatus(
+        audio_testing_replaying_ ? Lang::Strings::AUDIO_TEST_PLAYBACK
+                                 : Lang::Strings::WIFI_CONFIG_MODE);
 }
 
 void Application::OnAudioTestingTick(uint32_t session) {

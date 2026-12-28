@@ -176,6 +176,7 @@ private:
 
     bool pending_audio_testing_start_ = false;  // Waiting for the cue sound to drain before recording
     bool pending_audio_testing_cue_ = false;  // Waiting for the previous replay to drain before playing the cue
+    bool audio_testing_replaying_ = false;    // Replay status is shown until playback drains
     int clock_ticks_ = 0;
     TaskHandle_t activation_task_handle_ = nullptr;
 
