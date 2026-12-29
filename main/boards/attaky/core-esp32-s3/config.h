@@ -30,11 +30,20 @@
 #define KEY_R1_MASK (1 << 6)
 #define KEY_POWER_MASK (1 << 7)
 
+// The power key interrupts the key expander, whose interrupt output is an input (port 1, bit 7)
+// of a second expander. The interrupt output of that one is the wake-up line, active low.
+#define WAKE_EXPANDER_I2C_ADDR 0x58
+#define WAKE_EXPANDER_KEY_MASK (1 << 7)
+#define KEY_WAKE_GPIO GPIO_NUM_4
+
 // The touch panel is on the same I2C bus. Port 1, bit 3 of the key expander resets it, active low.
 #define TOUCH_RESET_MASK (1 << 3)
 #define TOUCH_SWAP_XY true
 #define TOUCH_MIRROR_X false
 #define TOUCH_MIRROR_Y true
+
+#define SCREEN_OFF_SECONDS 60
+#define DEEP_SLEEP_SECONDS (10 * 60)
 
 #define DISPLAY_SPI_SCK_PIN GPIO_NUM_11
 #define DISPLAY_SPI_MOSI_PIN GPIO_NUM_13

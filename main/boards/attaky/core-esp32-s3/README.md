@@ -18,12 +18,25 @@ The Media I/O module is required for voice features.
 - Press SELECT: start a conversation, interrupt a reply, or stop listening.
 - Press SELECT during startup: enter Wi-Fi setup.
 - Press SELECT in Wi-Fi setup: start or stop the audio test.
-- Press UP or DOWN: change the volume by 10.
+- Hold L1: talk; release it to send. Unlike after a press on SELECT, a pause does not end your turn.
+- Press R1: mute or unmute the speaker.
+- Press UP or DOWN: change the volume by 10. UP also unmutes.
 - Press LEFT or RIGHT: change the screen brightness by 10.
-- Swipe up or down on the screen: scroll through the conversation.
+- Swipe up or down on the screen: scroll through the conversation. The latest messages stay on the
+  screen until the next restart.
 - Say the wake word during a reply: interrupt it.
 - Hold BOOT for 10 seconds: erase saved settings, including Wi-Fi, and restart. A short
   press does nothing.
+
+## Sleep
+
+- After 1 minute idle, or after a short press on the power key, the screen turns off. The wake word
+  still works. Another short press, a new conversation, or a notification turns the screen on
+  again. Other keys and touches do nothing.
+- After 10 minutes idle, the device enters deep sleep. The wake word does not work then. A short
+  press on the power key restarts the device.
+
+Change both times on the advanced page of the Wi-Fi setup. Enter 0 to turn one off.
 
 ## Build
 
