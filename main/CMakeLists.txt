@@ -1033,12 +1033,13 @@ list(APPEND SOURCES ${BOARD_SOURCES})
 # Select one audio engine for each chip family
 if(CONFIG_IDF_TARGET_ESP32S3 OR CONFIG_IDF_TARGET_ESP32P4 OR CONFIG_IDF_TARGET_ESP32S31)
     list(APPEND SOURCES "audio/engines/afe_audio_engine.cc")
-    list(APPEND SOURCES "audio/wake_words/custom_wake_word.cc")
+    list(APPEND SOURCES "audio/wake_words/esp_multinet.cc")
     list(APPEND SOURCES "audio/wake_words/wake_word_audio_cache.cc")
 else()
     list(APPEND SOURCES "audio/engines/lite_audio_engine.cc")
-    list(APPEND SOURCES "audio/wake_words/esp_wake_word.cc")
+    list(APPEND SOURCES "audio/wake_words/esp_wakenet.cc")
 endif()
+list(APPEND SOURCES "audio/wake_words/xiaozhi_wake.cc")
 
 # Auto Select Additional Sources
 if (CONFIG_USE_ESP_BLUFI_WIFI_PROVISIONING)
@@ -1262,6 +1263,7 @@ idf_component_register(SRCS ${SOURCES}
                         bt
                         fatfs
                         xiaozhi-fonts
+                        xiaozhi-wake
                         ${MAIN_PRIV_REQUIRES_EXTRA}
                     )
 

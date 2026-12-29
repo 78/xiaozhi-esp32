@@ -1,23 +1,23 @@
-#ifndef ESP_WAKE_WORD_H
-#define ESP_WAKE_WORD_H
+#ifndef ESP_WAKENET_H
+#define ESP_WAKENET_H
 
 #include <esp_wn_iface.h>
 #include <esp_wn_models.h>
 #include <model_path.h>
 
+#include <atomic>
+#include <functional>
+#include <mutex>
 #include <string>
 #include <vector>
-#include <functional>
-#include <atomic>
-#include <mutex>
 
 #include "audio_codec.h"
 #include "wake_word.h"
 
-class EspWakeWord : public WakeWord {
+class EspWakeNet : public WakeWord {
 public:
-    EspWakeWord();
-    ~EspWakeWord();
+    EspWakeNet();
+    ~EspWakeNet();
 
     bool Initialize(AudioCodec* codec, srmodel_list_t* models_list);
     void Feed(const std::vector<int16_t>& data);
@@ -31,9 +31,9 @@ public:
     std::vector<std::string> GetWakeWords() const override;
 
 private:
-    esp_wn_iface_t *wakenet_iface_ = nullptr;
-    model_iface_data_t *wakenet_data_ = nullptr;
-    srmodel_list_t *wakenet_model_ = nullptr;
+    esp_wn_iface_t* wakenet_iface_ = nullptr;
+    model_iface_data_t* wakenet_data_ = nullptr;
+    srmodel_list_t* wakenet_model_ = nullptr;
     bool owns_models_ = false;
     AudioCodec* codec_ = nullptr;
     std::atomic<bool> running_ = false;
