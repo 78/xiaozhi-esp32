@@ -85,6 +85,7 @@
 struct AudioServiceCallbacks {
     std::function<void(void)> on_send_queue_available;
     std::function<void(const std::string&)> on_wake_word_detected;
+    std::function<void(const std::string&)> on_voice_command_detected;
     std::function<void(bool)> on_vad_change;
     std::function<void(void)> on_audio_testing_queue_full;
     // Fired when the decode/playback queues and their in-flight work are drained.
@@ -146,6 +147,10 @@ public:
     void EnableVoiceProcessing(bool enable);
     void EnableAudioTesting(bool enable);
     void EnableDeviceAec(bool enable);
+
+    void SetVoiceCommands(const std::vector<VoiceCommandSpec>& commands);
+    void SetVoiceCommandEnabled(const std::string& name, bool enabled);
+    void SetLocalCommandsActive(bool active);
 
     void SetCallbacks(AudioServiceCallbacks& callbacks);
 

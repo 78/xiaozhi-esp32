@@ -38,7 +38,7 @@ dependencies:
     rules:
     - if: target not in [esp32]
   78/xiaozhi-fonts: ~2.0.0
-  78/xiaozhi-wake: ~0.1.0
+  78/xiaozhi-wake: ~0.2.0
   espressif/led_strip: ~3.0.3
   espressif/esp_codec_dev: ~1.6.2
   espressif/esp-sr: ==2.4.7
