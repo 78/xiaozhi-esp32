@@ -1262,6 +1262,7 @@ idf_component_register(SRCS ${SOURCES}
                         bt
                         fatfs
                         xiaozhi-fonts
+                        my-sysinfo
                         ${MAIN_PRIV_REQUIRES_EXTRA}
                     )
 
