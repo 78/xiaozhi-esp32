@@ -24,7 +24,7 @@ MqttProtocol::MqttProtocol() {
             [](void* arg) {
                 MqttProtocol* protocol = (MqttProtocol*)arg;
                 auto& app = Application::GetInstance();
-                if (app.GetDeviceState() == kDeviceStateIdle) {
+                                if (app.GetDeviceState() == kDeviceStateIdle) {
                     ESP_LOGI(TAG, "Reconnecting to MQTT server");
                     auto alive = protocol->alive_;  // Capture alive flag
                     app.Schedule([protocol, alive]() {
@@ -32,7 +32,9 @@ MqttProtocol::MqttProtocol() {
                             protocol->StartMqttClient(false);
                         }
                     });
-                }
+                } else {
+                    esp_timer_start_once(protocol->reconnect_timer_, 10 * 1000 * 1000);
+                                }
             },
         .arg = this,
     };
@@ -91,7 +93,9 @@ bool MqttProtocol::StartMqttClient(bool report_error) {
     auto client_id = settings.GetString("client_id");
     auto username = settings.GetString("username");
     auto password = settings.GetString("password");
-    int keepalive_interval = settings.GetInt("keepalive", 240);
+    //int keepalive_interval = settings.GetInt("keepalive", 240);
+    int keepalive_interval = settings.GetInt("keepalive", 60);
+    if (keepalive_interval > 60) keepalive_interval = 60;
     publish_topic_ = settings.GetString("publish_topic");
 
     if (endpoint.empty()) {
@@ -293,40 +297,48 @@ bool MqttProtocol::OpenAudioChannel() {
         }
     }
 
-    error_occurred_ = false;
-    session_id_ = "";
-    uint64_t generation;
-    std::shared_ptr<Udp> previous_udp;
-    {
-        std::lock_guard<std::mutex> lock(channel_mutex_);
-        generation = ++channel_generation_;
-        probe_channel_.reset();
-        previous_udp = std::move(udp_);
-    }
-    previous_udp.reset();
-    if (probe_timer_ != nullptr) {
-        esp_timer_stop(probe_timer_);
-    }
-    hello_valid_ = false;
-    awaiting_hello_ = true;
-    xEventGroupClearBits(event_group_handle_, MQTT_PROTOCOL_SERVER_HELLO_EVENT);
+        bool hello_ok = false;
+    for (int attempt = 0; attempt < 2 && !hello_ok; attempt++) {
+        if (attempt > 0) {
+            ESP_LOGW(TAG, "Hello failed, restarting MQTT client and retrying");
+            if (!StartMqttClient(true)) {
+                return false;
+            }
+        }
+        error_occurred_ = false;
+        session_id_ = "";
+        uint64_t generation;
+        std::shared_ptr<Udp> previous_udp;
+        {
+            std::lock_guard<std::mutex> lock(channel_mutex_);
+            generation = ++channel_generation_;
+            probe_channel_.reset();
+            previous_udp = std::move(udp_);
+        }
+        previous_udp.reset();
+        if (probe_timer_ != nullptr) {
+            esp_timer_stop(probe_timer_);
+        }
+        hello_valid_ = false;
+        awaiting_hello_ = true;
+        xEventGroupClearBits(event_group_handle_, MQTT_PROTOCOL_SERVER_HELLO_EVENT);
 
-    auto message = GetHelloMessage();
-    if (!SendText(message)) {
+        auto message = GetHelloMessage();
+        if (!SendText(message)) {
+            awaiting_hello_ = false;
+            continue;
+        }
+
+        EventBits_t bits = xEventGroupWaitBits(event_group_handle_, MQTT_PROTOCOL_SERVER_HELLO_EVENT,
+                                               pdTRUE, pdFALSE, pdMS_TO_TICKS(3000));
         awaiting_hello_ = false;
-        return false;
+        hello_ok = (bits & MQTT_PROTOCOL_SERVER_HELLO_EVENT) != 0;
     }
-
-    // 等待服务器响应
-    EventBits_t bits = xEventGroupWaitBits(event_group_handle_, MQTT_PROTOCOL_SERVER_HELLO_EVENT,
-                                           pdTRUE, pdFALSE, pdMS_TO_TICKS(10000));
-    awaiting_hello_ = false;
-    if (!(bits & MQTT_PROTOCOL_SERVER_HELLO_EVENT)) {
+    if (!hello_ok) {
         ESP_LOGE(TAG, "Failed to receive server hello");
         SetError(Lang::Strings::SERVER_TIMEOUT);
         return false;
     }
-
     if (!hello_valid_) {
         SetError(Lang::Strings::SERVER_ERROR, "udp_probe negotiation failed");
         return false;
