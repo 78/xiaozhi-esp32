@@ -29,12 +29,7 @@ struct mmap_assets_table {
 
 Assets::Assets() {
     UseBuiltInTextFontCapability();
-#if HAVE_LVGL
-    strategy_ = std::make_unique<Assets::LvglStrategy>();
-#else
-    strategy_ = std::make_unique<Assets::EmoteStrategy>();
-#endif
-    // Initialize the partition
+    // Initialize the partition (auto-detects BundleFS vs legacy assets.bin)
     InitializePartition();
 }
 
@@ -55,7 +50,29 @@ bool Assets::Apply(bool refresh_display_theme) {
 }
 
 bool Assets::InitializePartition() {
-    return strategy_ ? strategy_->InitializePartition(this) : false;
+    UnApplyPartition();
+    partition_valid_ = false;
+#if HAVE_LVGL
+    if (!FindPartition(this)) {
+        strategy_.reset();
+        return false;
+    }
+#ifndef ASSETS_DISABLE_BUNDLEFS
+    if (BundleFsStrategy::HasBundleFsPartition(partition_)) {
+        strategy_ = std::make_unique<Assets::BundleFsStrategy>();
+        if (strategy_->InitializePartition(this)) {
+            return true;
+        }
+        ESP_LOGW(TAG, "BundleFS mount failed; falling back to legacy assets.bin");
+        strategy_.reset();
+    }
+#endif
+    strategy_ = std::make_unique<Assets::LvglStrategy>();
+    return strategy_->InitializePartition(this);
+#else
+    strategy_ = std::make_unique<Assets::EmoteStrategy>();
+    return strategy_->InitializePartition(this);
+#endif
 }
 
 void Assets::UnApplyPartition() {
@@ -85,6 +102,10 @@ void Assets::DisableTextFontGlyphPush() { text_font_capability_ = {}; }
 
 bool Assets::GetAssetData(const std::string& name, void*& ptr, size_t& size) {
     return strategy_ ? strategy_->GetAssetData(this, name, ptr, size) : false;
+}
+
+bool Assets::GetBundleData(const std::string& name, const void*& ptr, size_t& size) {
+    return strategy_ ? strategy_->GetBundleData(this, name, ptr, size) : false;
 }
 
 bool Assets::LoadSrmodelsFromIndex(Assets* assets, cJSON* root) {
@@ -216,8 +237,8 @@ bool Assets::LvglStrategy::InitializePartition(Assets* assets) {
 
     const size_t max_files = stored_len / sizeof(mmap_assets_table);
     if (stored_files > max_files) {
-        ESP_LOGE(TAG, "Asset file count (%lu) exceeds payload length (%lu)",
-                 stored_files, stored_len);
+        ESP_LOGE(TAG, "Asset file count (%lu) exceeds payload length (%lu)", stored_files,
+                 stored_len);
         UnApplyPartition(assets);
         assets->partition_valid_ = false;
         return false;

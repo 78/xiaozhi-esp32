@@ -10,6 +10,8 @@
 
 #include "assets.h"
 #include "audio_service.h"
+#include "runtime/bundle/bundle.h"
+#include "settings.h"
 
 #define TAG "XiaozhiWake"
 
@@ -138,59 +140,31 @@ void XiaozhiWake::SyncKeywordsToDecoderLocked() {
                          static_cast<int>(kw_ptrs_.size()));
 }
 
-bool XiaozhiWake::ParseAssetsConfig(AssetsConfig& out) {
-    out = AssetsConfig{};
-    auto& assets = Assets::GetInstance();
-    void* ptr = nullptr;
-    size_t size = 0;
-    if (!assets.GetAssetData("index.json", ptr, size)) {
-        return false;
-    }
-    cJSON* root = cJSON_ParseWithLength(static_cast<const char*>(ptr), size);
-    if (root == nullptr) {
-        return false;
-    }
-    cJSON* xz = cJSON_GetObjectItem(root, "xiaozhi_wake");
-    if (!cJSON_IsObject(xz)) {
-        xz = cJSON_GetObjectItem(root, "xz_kws");
-    }
-    if (!cJSON_IsObject(xz)) {
-        cJSON_Delete(root);
-        return false;
-    }
+namespace {
 
-    cJSON* model_item = cJSON_GetObjectItem(xz, "model");
-    if (!cJSON_IsString(model_item)) {
-        cJSON_Delete(root);
-        return false;
+void ApplyWakeJsonConfig(const cJSON* cfg, XiaozhiWake::AssetsConfig& out,
+                         bool replace_keywords_if_present) {
+    if (!cJSON_IsObject(cfg)) {
+        return;
     }
-    void* mptr = nullptr;
-    size_t msize = 0;
-    if (!assets.GetAssetData(model_item->valuestring, mptr, msize)) {
-        ESP_LOGE(TAG, "Asset model '%s' not found", model_item->valuestring);
-        cJSON_Delete(root);
-        return false;
-    }
-    out.model_blob = mptr;
-    out.model_size = msize;
-
-    // Start from component-calibrated defaults; only expose user-level tuning overrides.
-    xz_wake_default_config(&out.wake_cfg);
     auto& dcfg = out.wake_cfg.decoder;
-    if (cJSON* v = cJSON_GetObjectItem(xz, "sensitivity_offset"); cJSON_IsNumber(v)) {
+    if (const cJSON* v = cJSON_GetObjectItemCaseSensitive(cfg, "sensitivity_offset");
+        cJSON_IsNumber(v)) {
         dcfg.sensitivity_offset = static_cast<float>(v->valuedouble);
     }
-    if (cJSON* v = cJSON_GetObjectItem(xz, "min_pcm_peak"); cJSON_IsNumber(v)) {
+    if (const cJSON* v = cJSON_GetObjectItemCaseSensitive(cfg, "min_pcm_peak"); cJSON_IsNumber(v)) {
         out.wake_cfg.min_pcm_peak = (v->valueint > 0) ? v->valueint : 0;
     }
-    if (cJSON* v = cJSON_GetObjectItem(xz, "cross_head_alpha"); cJSON_IsNumber(v)) {
+    if (const cJSON* v = cJSON_GetObjectItemCaseSensitive(cfg, "cross_head_alpha");
+        cJSON_IsNumber(v)) {
         dcfg.cross_head_alpha = static_cast<float>(v->valuedouble);
         out.has_cross_head_alpha = true;
     }
-    if (cJSON* v = cJSON_GetObjectItem(xz, "enable_fuzzy"); cJSON_IsBool(v)) {
+    if (const cJSON* v = cJSON_GetObjectItemCaseSensitive(cfg, "enable_fuzzy"); cJSON_IsBool(v)) {
         dcfg.enable_fuzzy = cJSON_IsTrue(v) ? 1 : 0;
     }
-    if (cJSON* v = cJSON_GetObjectItem(xz, "language_mode"); cJSON_IsString(v)) {
+    if (const cJSON* v = cJSON_GetObjectItemCaseSensitive(cfg, "language_mode");
+        cJSON_IsString(v)) {
         if (strcmp(v->valuestring, "zh") == 0 || strcmp(v->valuestring, "zh_only") == 0) {
             dcfg.active_head_mask = (1u << 0);
         } else if (strcmp(v->valuestring, "en") == 0 || strcmp(v->valuestring, "en_only") == 0) {
@@ -202,55 +176,158 @@ bool XiaozhiWake::ParseAssetsConfig(AssetsConfig& out) {
         }
     }
 
-    cJSON* kws = cJSON_GetObjectItem(xz, "keywords");
-    if (cJSON_IsArray(kws)) {
-        int n = cJSON_GetArraySize(kws);
-        for (int i = 0; i < n; ++i) {
-            cJSON* kw = cJSON_GetArrayItem(kws, i);
-            cJSON* text = cJSON_GetObjectItem(kw, "text");
-            cJSON* toks = cJSON_GetObjectItem(kw, "tokens");
-            if (!cJSON_IsString(text) || !cJSON_IsArray(toks)) {
-                continue;
+    const cJSON* kws = cJSON_GetObjectItemCaseSensitive(cfg, "keywords");
+    if (!cJSON_IsArray(kws)) {
+        return;
+    }
+    std::vector<XiaozhiWake::KeywordSpec> parsed;
+    const int n = cJSON_GetArraySize(kws);
+    for (int i = 0; i < n; ++i) {
+        const cJSON* kw = cJSON_GetArrayItem(kws, i);
+        const cJSON* text = cJSON_GetObjectItemCaseSensitive(kw, "text");
+        const cJSON* toks = cJSON_GetObjectItemCaseSensitive(kw, "tokens");
+        if (!cJSON_IsString(text) || !cJSON_IsArray(toks)) {
+            continue;
+        }
+        if (const cJSON* en = cJSON_GetObjectItemCaseSensitive(kw, "enabled");
+            cJSON_IsBool(en) && !cJSON_IsTrue(en)) {
+            continue;
+        }
+        XiaozhiWake::KeywordSpec spec;
+        spec.text = text->valuestring;
+        if (const cJSON* thr = cJSON_GetObjectItemCaseSensitive(kw, "threshold");
+            cJSON_IsNumber(thr)) {
+            spec.threshold = static_cast<float>(thr->valuedouble);
+        }
+        const int nt = cJSON_GetArraySize(toks);
+        for (int j = 0; j < nt; ++j) {
+            const cJSON* tid = cJSON_GetArrayItem(toks, j);
+            if (cJSON_IsNumber(tid)) {
+                spec.tokens.push_back(static_cast<uint16_t>(tid->valueint));
             }
-            if (cJSON* en = cJSON_GetObjectItem(kw, "enabled");
-                cJSON_IsBool(en) && !cJSON_IsTrue(en)) {
-                continue;
-            }
-            KeywordSpec spec;
-            spec.text = text->valuestring;
-            if (cJSON* thr = cJSON_GetObjectItem(kw, "threshold"); cJSON_IsNumber(thr)) {
-                spec.threshold = static_cast<float>(thr->valuedouble);
-            }
-            int nt = cJSON_GetArraySize(toks);
-            for (int j = 0; j < nt; ++j) {
-                cJSON* tid = cJSON_GetArrayItem(toks, j);
-                if (cJSON_IsNumber(tid)) {
-                    spec.tokens.push_back(static_cast<uint16_t>(tid->valueint));
-                }
-            }
-            if (cJSON* alts = cJSON_GetObjectItem(kw, "alt_tokens"); cJSON_IsArray(alts)) {
-                int na = cJSON_GetArraySize(alts);
-                spec.alt_tokens.resize(spec.tokens.size());
-                for (int j = 0; j < na && j < static_cast<int>(spec.tokens.size()); ++j) {
-                    cJSON* row = cJSON_GetArrayItem(alts, j);
-                    if (cJSON_IsArray(row)) {
-                        int nr = cJSON_GetArraySize(row);
-                        for (int r = 0; r < nr; ++r) {
-                            cJSON* aid = cJSON_GetArrayItem(row, r);
-                            if (cJSON_IsNumber(aid)) {
-                                spec.alt_tokens[j].push_back(static_cast<uint16_t>(aid->valueint));
-                            }
+        }
+        if (const cJSON* alts = cJSON_GetObjectItemCaseSensitive(kw, "alt_tokens");
+            cJSON_IsArray(alts)) {
+            const int na = cJSON_GetArraySize(alts);
+            spec.alt_tokens.resize(spec.tokens.size());
+            for (int j = 0; j < na && j < static_cast<int>(spec.tokens.size()); ++j) {
+                const cJSON* row = cJSON_GetArrayItem(alts, j);
+                if (cJSON_IsArray(row)) {
+                    const int nr = cJSON_GetArraySize(row);
+                    for (int r = 0; r < nr; ++r) {
+                        const cJSON* aid = cJSON_GetArrayItem(row, r);
+                        if (cJSON_IsNumber(aid)) {
+                            spec.alt_tokens[j].push_back(static_cast<uint16_t>(aid->valueint));
                         }
                     }
                 }
             }
-            if (!spec.tokens.empty()) {
-                out.keywords.push_back(std::move(spec));
-            }
+        }
+        if (!spec.tokens.empty()) {
+            parsed.push_back(std::move(spec));
         }
     }
+    if (!parsed.empty() || !replace_keywords_if_present) {
+        out.keywords = std::move(parsed);
+    }
+}
 
+void ApplyNvsWakeOverrides(XiaozhiWake::AssetsConfig& out) {
+    Settings settings("xiaozhi_wake", false);
+    const std::string raw = settings.GetString("config");
+    if (raw.empty()) {
+        return;
+    }
+    cJSON* root = cJSON_ParseWithLength(raw.data(), raw.size());
+    if (!cJSON_IsObject(root)) {
+        ESP_LOGW(TAG, "Ignoring invalid JSON in NVS xiaozhi_wake/config");
+        cJSON_Delete(root);
+        return;
+    }
+    const cJSON* version = cJSON_GetObjectItemCaseSensitive(root, "v");
+    if (version != nullptr && (!cJSON_IsNumber(version) || version->valueint != 1)) {
+        ESP_LOGW(TAG, "Ignoring unsupported NVS xiaozhi_wake/config version");
+        cJSON_Delete(root);
+        return;
+    }
+    ApplyWakeJsonConfig(root, out, true);
     cJSON_Delete(root);
+    ESP_LOGI(TAG, "Applied NVS xiaozhi_wake/config overrides (%zu keywords)", out.keywords.size());
+}
+
+}  // namespace
+
+bool XiaozhiWake::ParseAssetsConfig(AssetsConfig& out) {
+    out = AssetsConfig{};
+    xz_wake_default_config(&out.wake_cfg);
+
+    auto& assets = Assets::GetInstance();
+    const void* bundle_ptr = nullptr;
+    size_t bundle_size = 0;
+
+    // 1. BundleFS path: load `wake` Bundle (model.xzwk + meta.defaults).
+    if (assets.GetBundleData("wake", bundle_ptr, bundle_size)) {
+        bundle_t bundle{};
+        if (!bundle_open(bundle_ptr, bundle_size, &bundle)) {
+            ESP_LOGE(TAG, "Invalid wake bundle");
+            return false;
+        }
+        const cJSON* meta = bundle_meta(&bundle);
+        const cJSON* engine =
+            meta != nullptr ? cJSON_GetObjectItemCaseSensitive(meta, "engine") : nullptr;
+        if (!cJSON_IsString(engine) || strcmp(engine->valuestring, "xiaozhi_wake") != 0) {
+            bundle_close(&bundle);
+            return false;
+        }
+        bundle_entry_t model_entry{};
+        if (!bundle_find_entry(&bundle, "model.xzwk", &model_entry) || model_entry.size == 0U) {
+            ESP_LOGE(TAG, "Entry 'model.xzwk' not found in wake bundle");
+            bundle_close(&bundle);
+            return false;
+        }
+        out.model_blob = model_entry.data;
+        out.model_size = model_entry.size;
+        ApplyWakeJsonConfig(cJSON_GetObjectItemCaseSensitive(meta, "defaults"), out, false);
+        bundle_close(&bundle);
+    } else {
+        // 2. Legacy assets.bin path: read index.json.
+        void* ptr = nullptr;
+        size_t size = 0;
+        if (!assets.GetAssetData("index.json", ptr, size)) {
+            return false;
+        }
+        cJSON* root = cJSON_ParseWithLength(static_cast<const char*>(ptr), size);
+        if (root == nullptr) {
+            return false;
+        }
+        cJSON* xz = cJSON_GetObjectItem(root, "xiaozhi_wake");
+        if (!cJSON_IsObject(xz)) {
+            xz = cJSON_GetObjectItem(root, "xz_kws");
+        }
+        if (!cJSON_IsObject(xz)) {
+            cJSON_Delete(root);
+            return false;
+        }
+        cJSON* model_item = cJSON_GetObjectItem(xz, "model");
+        if (!cJSON_IsString(model_item)) {
+            cJSON_Delete(root);
+            return false;
+        }
+        void* mptr = nullptr;
+        size_t msize = 0;
+        if (!assets.GetAssetData(model_item->valuestring, mptr, msize)) {
+            ESP_LOGE(TAG, "Asset model '%s' not found", model_item->valuestring);
+            cJSON_Delete(root);
+            return false;
+        }
+        out.model_blob = mptr;
+        out.model_size = msize;
+        ApplyWakeJsonConfig(xz, out, false);
+        cJSON_Delete(root);
+    }
+
+    // 3. Apply user NVS overrides (highest priority on both BundleFS and legacy assets.bin).
+    ApplyNvsWakeOverrides(out);
     return !out.keywords.empty();
 }
 
