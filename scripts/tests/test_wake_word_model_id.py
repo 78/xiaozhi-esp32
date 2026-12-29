@@ -36,11 +36,12 @@ PRELUDE = r'''
 
 enum class WakeDetector {
     kNone,
-    kWakeNet,
-    kMultiNet,
+    kEspWakeNet,
+    kEspMultiNet,
+    kXiaozhiWake,
 };
 
-struct CustomWakeWord {
+struct EspMultiNet {
     std::vector<std::string> words;
     std::vector<std::string> GetWakeWords() const { return words; }
 };
@@ -49,7 +50,8 @@ class AfeAudioEngine {
 public:
     WakeDetector wake_detector_ = WakeDetector::kNone;
     std::string wake_word_model_name_;
-    std::unique_ptr<CustomWakeWord> custom_wake_word_;
+    std::unique_ptr<EspMultiNet> esp_multinet_;
+    std::unique_ptr<EspMultiNet> xiaozhi_wake_;
     std::vector<std::string> wake_words_;
 
     std::string GetWakeWordModelName() const;
@@ -64,21 +66,30 @@ int main() {
     engine.wake_word_model_name_ = "wn9_hiesp";
 
     // WakeNet selected: the id is exposed and matches the configured one.
-    engine.wake_detector_ = WakeDetector::kWakeNet;
+    engine.wake_detector_ = WakeDetector::kEspWakeNet;
     assert(engine.GetWakeWordModelName() == "wn9_hiesp");
 
     // A model list with both a WakeNet and a MultiNet model selects MultiNet
     // (it takes precedence): the id must not be exposed, so the hint falls
     // back to the phrases MultiNet reports.
-    engine.wake_detector_ = WakeDetector::kMultiNet;
-    engine.custom_wake_word_ = std::make_unique<CustomWakeWord>();
-    engine.custom_wake_word_->words = {"Xiao Tu Dou"};
+    engine.wake_detector_ = WakeDetector::kEspMultiNet;
+    engine.esp_multinet_ = std::make_unique<EspMultiNet>();
+    engine.esp_multinet_->words = {"Xiao Tu Dou"};
     assert(engine.GetWakeWordModelName() == "");
     const auto words = engine.GetWakeWords();
     assert(words.size() == 1 && words[0] == "Xiao Tu Dou");
 
+    // XiaozhiWake selected: WakeNet model id is not exposed, phrases come from XiaozhiWake.
+    engine.wake_detector_ = WakeDetector::kXiaozhiWake;
+    engine.xiaozhi_wake_ = std::make_unique<EspMultiNet>();
+    engine.xiaozhi_wake_->words = {"Ni Hao Da Bai", "Hey Nova"};
+    assert(engine.GetWakeWordModelName() == "");
+    const auto xz_words = engine.GetWakeWords();
+    assert(xz_words.size() == 2 && xz_words[0] == "Ni Hao Da Bai");
+
     // No active detector: nothing to advertise either.
-    engine.custom_wake_word_.reset();
+    engine.xiaozhi_wake_.reset();
+    engine.esp_multinet_.reset();
     engine.wake_detector_ = WakeDetector::kNone;
     assert(engine.GetWakeWordModelName() == "");
     return 0;

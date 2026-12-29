@@ -1,13 +1,11 @@
-#include "esp_wake_word.h"
+#include "esp_wakenet.h"
 #include <esp_log.h>
 
+#define TAG "EspWakeNet"
 
-#define TAG "EspWakeWord"
+EspWakeNet::EspWakeNet() {}
 
-EspWakeWord::EspWakeWord() {
-}
-
-EspWakeWord::~EspWakeWord() {
+EspWakeNet::~EspWakeNet() {
     if (wakenet_data_ != nullptr) {
         wakenet_iface_->destroy(wakenet_data_);
     }
@@ -16,7 +14,7 @@ EspWakeWord::~EspWakeWord() {
     }
 }
 
-bool EspWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* models_list) {
+bool EspWakeNet::Initialize(AudioCodec* codec, srmodel_list_t* models_list) {
     codec_ = codec;
 
     if (models_list == nullptr) {
@@ -34,7 +32,7 @@ bool EspWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* models_list) {
         ESP_LOGE(TAG, "No model found");
         return false;
     }
-    char *model_name = esp_srmodel_filter(wakenet_model_, ESP_WN_PREFIX, nullptr);
+    char* model_name = esp_srmodel_filter(wakenet_model_, ESP_WN_PREFIX, nullptr);
     if (model_name == nullptr) {
         ESP_LOGE(TAG, "No WakeNet model found");
         return false;
@@ -57,22 +55,20 @@ bool EspWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* models_list) {
     return true;
 }
 
-void EspWakeWord::OnWakeWordDetected(std::function<void(const std::string& wake_word)> callback) {
+void EspWakeNet::OnWakeWordDetected(std::function<void(const std::string& wake_word)> callback) {
     wake_word_detected_callback_ = callback;
 }
 
-void EspWakeWord::Start() {
-    running_ = true;
-}
+void EspWakeNet::Start() { running_ = true; }
 
-void EspWakeWord::Stop() {
+void EspWakeNet::Stop() {
     running_ = false;
 
     std::lock_guard<std::mutex> lock(input_buffer_mutex_);
     input_buffer_.clear();
 }
 
-void EspWakeWord::Feed(const std::vector<int16_t>& data) {
+void EspWakeNet::Feed(const std::vector<int16_t>& data) {
     if (wakenet_data_ == nullptr) {
         return;
     }
@@ -108,14 +104,14 @@ void EspWakeWord::Feed(const std::vector<int16_t>& data) {
     }
 }
 
-size_t EspWakeWord::GetFeedSize() {
+size_t EspWakeNet::GetFeedSize() {
     if (wakenet_data_ == nullptr) {
         return 0;
     }
     return wakenet_iface_->get_samp_chunksize(wakenet_data_);
 }
 
-std::vector<std::string> EspWakeWord::GetWakeWords() const {
+std::vector<std::string> EspWakeNet::GetWakeWords() const {
     std::vector<std::string> words;
     if (wakenet_data_ == nullptr || wakenet_iface_ == nullptr) {
         return words;
@@ -130,9 +126,6 @@ std::vector<std::string> EspWakeWord::GetWakeWords() const {
     return words;
 }
 
-void EspWakeWord::EncodeWakeWordData() {
-}
+void EspWakeNet::EncodeWakeWordData() {}
 
-bool EspWakeWord::GetWakeWordOpus(std::vector<uint8_t>& opus) {
-    return false;
-}
+bool EspWakeNet::GetWakeWordOpus(std::vector<uint8_t>& opus) { return false; }

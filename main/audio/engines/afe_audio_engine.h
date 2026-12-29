@@ -18,7 +18,8 @@
 #include "audio_engine.h"
 #include "wake_words/wake_word_audio_cache.h"
 
-class CustomWakeWord;
+class EspMultiNet;
+class XiaozhiWake;
 
 class AfeAudioEngine : public AudioEngine {
 public:
@@ -51,8 +52,9 @@ public:
 private:
     enum class WakeDetector {
         kNone,
-        kWakeNet,
-        kMultiNet,
+        kEspWakeNet,
+        kEspMultiNet,
+        kXiaozhiWake,
     };
 
     std::string wake_word_model_name_;
@@ -85,7 +87,8 @@ private:
     std::atomic<uint32_t> control_generation_{0};
     WakeDetector wake_detector_ = WakeDetector::kNone;
 
-    std::unique_ptr<CustomWakeWord> custom_wake_word_;
+    std::unique_ptr<EspMultiNet> esp_multinet_;
+    std::unique_ptr<XiaozhiWake> xiaozhi_wake_;
     std::vector<std::string> wake_words_;
     std::string last_detected_wake_word_;
     std::vector<int16_t> input_buffer_;
