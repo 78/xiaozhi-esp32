@@ -119,6 +119,41 @@ void LiteAudioEngine::OnVadStateChange(std::function<void(bool speaking)> callba
     vad_state_change_callback_ = std::move(callback);
 }
 
+void LiteAudioEngine::SetVoiceCommands(const std::vector<VoiceCommandSpec>& commands) {
+    std::lock_guard<std::mutex> lock(wake_word_mutex_);
+    voice_commands_ = commands;
+    if (xiaozhi_wake_ != nullptr) {
+        xiaozhi_wake_->SetVoiceCommands(voice_commands_);
+    }
+}
+
+void LiteAudioEngine::SetVoiceCommandEnabled(const std::string& name, bool enabled) {
+    std::lock_guard<std::mutex> lock(wake_word_mutex_);
+    for (auto& cmd : voice_commands_) {
+        if (cmd.name == name) {
+            cmd.enabled = enabled;
+            break;
+        }
+    }
+    if (xiaozhi_wake_ != nullptr) {
+        xiaozhi_wake_->SetVoiceCommandEnabled(name, enabled);
+    }
+}
+
+void LiteAudioEngine::SetLocalCommandsActive(bool active) {
+    std::lock_guard<std::mutex> lock(wake_word_mutex_);
+    local_commands_active_ = active;
+    if (xiaozhi_wake_ != nullptr) {
+        xiaozhi_wake_->SetLocalCommandsActive(active);
+    }
+}
+
+void LiteAudioEngine::OnVoiceCommandDetected(
+    std::function<void(const std::string& name)> callback) {
+    std::lock_guard<std::mutex> lock(wake_word_mutex_);
+    voice_command_detected_callback_ = std::move(callback);
+}
+
 void LiteAudioEngine::EncodeWakeWordData() {
     std::lock_guard<std::mutex> lock(wake_word_mutex_);
     if (wake_word_) {
@@ -138,6 +173,7 @@ const std::string& LiteAudioEngine::GetLastDetectedWakeWord() const {
 void LiteAudioEngine::ReleaseWakeWordResources() {
     std::lock_guard<std::mutex> lock(wake_word_mutex_);
     wake_word_enabled_ = false;
+    xiaozhi_wake_ = nullptr;
     if (wake_word_) {
         wake_word_->Stop();
         wake_word_.reset();
@@ -155,7 +191,7 @@ bool LiteAudioEngine::CreateWakeWordLocked() {
         return true;
     }
 
-    // Probe assets index.json before allocating XiaozhiWake (~18.5 KB) so non-XZ boards pay
+    // Probe assets index.json before allocating XiaozhiWake (~6.5 KB) so non-XZ boards pay
     // zero SRAM overhead during initialization and WakeNet fallback.
     XiaozhiWake::AssetsConfig xz_cfg;
     if (XiaozhiWake::ParseAssetsConfig(xz_cfg)) {
@@ -169,6 +205,16 @@ bool LiteAudioEngine::CreateWakeWordLocked() {
                     wake_word_detected_callback_(detected_wake_word);
                 }
             });
+            xz_wake->OnVoiceCommandDetected([this](const std::string& name) {
+                if (voice_command_detected_callback_) {
+                    voice_command_detected_callback_(name);
+                }
+            });
+            xz_wake->SetLocalCommandsActive(local_commands_active_);
+            if (!voice_commands_.empty()) {
+                xz_wake->SetVoiceCommands(voice_commands_);
+            }
+            xiaozhi_wake_ = xz_wake.get();
             wake_word_ = std::move(xz_wake);
             return true;
         }

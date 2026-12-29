@@ -84,14 +84,12 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     }
 
     // Prefer XiaozhiWake if assets partition ships a xiaozhi_wake (.xzwk) dynamic model.
-    // Probe index.json before allocating XiaozhiWake (~18.5 KB) so non-XZ boards pay zero RAM.
+    // Probe index.json before allocating XiaozhiWake (~6.5 KB) so non-XZ boards pay zero RAM.
     XiaozhiWake::AssetsConfig xz_cfg;
     if (XiaozhiWake::ParseAssetsConfig(xz_cfg)) {
         auto xz_candidate = std::make_unique<XiaozhiWake>();
         if (xz_candidate->InitializeWithConfig(codec_, xz_cfg)) {
-            wake_detector_ = WakeDetector::kXiaozhiWake;
-            xiaozhi_wake_ = std::move(xz_candidate);
-            xiaozhi_wake_->OnWakeWordDetected([this](const std::string& wake_word) {
+            xz_candidate->OnWakeWordDetected([this](const std::string& wake_word) {
                 last_detected_wake_word_ = wake_word;
                 xEventGroupClearBits(event_group_, kWakeWordEnabled);
                 UpdateActiveState();
@@ -99,6 +97,25 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
                     wake_word_detected_callback_(wake_word);
                 }
             });
+            xz_candidate->OnVoiceCommandDetected([this](const std::string& name) {
+                std::function<void(const std::string&)> cb;
+                {
+                    std::lock_guard<std::mutex> lock(voice_commands_mutex_);
+                    cb = voice_command_detected_callback_;
+                }
+                if (cb) {
+                    cb(name);
+                }
+            });
+            {
+                std::lock_guard<std::mutex> lock(voice_commands_mutex_);
+                xz_candidate->SetLocalCommandsActive(local_commands_active_);
+                if (!voice_commands_.empty()) {
+                    xz_candidate->SetVoiceCommands(voice_commands_);
+                }
+                wake_detector_ = WakeDetector::kXiaozhiWake;
+                xiaozhi_wake_ = std::move(xz_candidate);
+            }
         } else {
             xz_candidate.reset();
             ESP_LOGW(TAG, "Failed to initialize XiaozhiWake; falling back to SR models");
@@ -269,7 +286,7 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
 
     const char* detector =
         wake_detector_ == WakeDetector::kXiaozhiWake
-            ? "XzKws"
+            ? "XiaozhiWake"
             : (wake_detector_ == WakeDetector::kEspWakeNet
                    ? "WakeNet"
                    : (wake_detector_ == WakeDetector::kEspMultiNet ? "MultiNet" : "none"));
@@ -386,6 +403,40 @@ void AfeAudioEngine::OnOutput(std::function<void(std::vector<int16_t>&& data)> c
 
 void AfeAudioEngine::OnVadStateChange(std::function<void(bool speaking)> callback) {
     vad_state_change_callback_ = std::move(callback);
+}
+
+void AfeAudioEngine::SetVoiceCommands(const std::vector<VoiceCommandSpec>& commands) {
+    std::lock_guard<std::mutex> lock(voice_commands_mutex_);
+    voice_commands_ = commands;
+    if (xiaozhi_wake_) {
+        xiaozhi_wake_->SetVoiceCommands(voice_commands_);
+    }
+}
+
+void AfeAudioEngine::SetVoiceCommandEnabled(const std::string& name, bool enabled) {
+    std::lock_guard<std::mutex> lock(voice_commands_mutex_);
+    for (auto& cmd : voice_commands_) {
+        if (cmd.name == name) {
+            cmd.enabled = enabled;
+            break;
+        }
+    }
+    if (xiaozhi_wake_) {
+        xiaozhi_wake_->SetVoiceCommandEnabled(name, enabled);
+    }
+}
+
+void AfeAudioEngine::SetLocalCommandsActive(bool active) {
+    std::lock_guard<std::mutex> lock(voice_commands_mutex_);
+    local_commands_active_ = active;
+    if (xiaozhi_wake_) {
+        xiaozhi_wake_->SetLocalCommandsActive(active);
+    }
+}
+
+void AfeAudioEngine::OnVoiceCommandDetected(std::function<void(const std::string& name)> callback) {
+    std::lock_guard<std::mutex> lock(voice_commands_mutex_);
+    voice_command_detected_callback_ = std::move(callback);
 }
 
 void AfeAudioEngine::UpdateActiveState() {

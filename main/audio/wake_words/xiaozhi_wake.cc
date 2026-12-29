@@ -41,6 +41,9 @@ XiaozhiWake::~XiaozhiWake() {
 }
 
 void XiaozhiWake::FreeBuffersLocked() {
+    xz_wake_deinit(&wake_);
+    kw_ptrs_.clear();
+    slots_.clear();
     if (arena_buf_ != nullptr) {
         heap_caps_free(arena_buf_);
         arena_buf_ = nullptr;
@@ -49,6 +52,90 @@ void XiaozhiWake::FreeBuffersLocked() {
         heap_caps_free(psram_weights_);
         psram_weights_ = nullptr;
     }
+}
+
+static uint8_t* AllocKeywordStorage(size_t bytes) {
+#if CONFIG_SPIRAM
+    void* ptr = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (ptr != nullptr) {
+        return static_cast<uint8_t*>(ptr);
+    }
+#endif
+    return static_cast<uint8_t*>(heap_caps_malloc(bytes, MALLOC_CAP_8BIT));
+}
+
+bool XiaozhiWake::AppendKeywordSlotLocked(const std::string& label, const uint16_t* tokens,
+                                          int n_tokens, const uint16_t* alt_toks,
+                                          const uint8_t* alt_cnts, int max_alts,
+                                          float custom_threshold, float sensitivity_offset,
+                                          bool is_local_command, bool user_enabled,
+                                          size_t* out_bytes) {
+    if (tokens == nullptr || n_tokens <= 0 || n_tokens > XZ_WAKE_MAX_KW_TOKENS) {
+        return false;
+    }
+
+    int total_alts = 0;
+    for (int i = 0; i < n_tokens; ++i) {
+        const uint16_t tok = tokens[i];
+        int cnt = 1;
+        if (wake_.decoder.cfg.enable_fuzzy && alt_toks != nullptr && alt_cnts != nullptr &&
+            max_alts > 0) {
+            const int na = alt_cnts[i];
+            for (int a = 0; a < na && cnt < XZ_WAKE_MAX_ALT_TOKENS; ++a) {
+                const uint16_t other = alt_toks[i * max_alts + a];
+                if (other != 0 && other != tok) {
+                    ++cnt;
+                }
+            }
+        }
+        total_alts += cnt;
+    }
+
+    const size_t req = xz_wake_keyword_required_bytes(
+        n_tokens, total_alts, wake_.decoder.cfg.decode_mode, label.size() + 1);
+    if (req == 0) {
+        return false;
+    }
+
+    std::unique_ptr<uint8_t, HeapCapsDeleter> storage(AllocKeywordStorage(req));
+    if (!storage) {
+        ESP_LOGE(TAG, "Failed to allocate %u bytes for keyword '%s'", static_cast<unsigned>(req),
+                 label.c_str());
+        return false;
+    }
+
+    const int id = static_cast<int>(slots_.size());
+    xz_wake_keyword_t* kw =
+        xz_wake_keyword_init(&wake_.decoder, storage.get(), req, id, label.c_str(), 1, tokens,
+                             n_tokens, alt_toks, alt_cnts, max_alts, custom_threshold);
+    if (kw == nullptr) {
+        return false;
+    }
+
+    kw->sensitivity_offset = sensitivity_offset;
+    kw->flags = is_local_command ? kKeywordFlagLocalCommand : 0;
+    kw->enabled = (is_local_command ? (user_enabled && local_commands_active_) : true) ? 1 : 0;
+
+    KeywordSlot slot;
+    slot.is_local_command = is_local_command;
+    slot.user_enabled = user_enabled;
+    slot.storage = std::move(storage);
+    slot.kw = kw;
+    slots_.push_back(std::move(slot));
+    if (out_bytes != nullptr) {
+        *out_bytes += req;
+    }
+    return true;
+}
+
+void XiaozhiWake::SyncKeywordsToDecoderLocked() {
+    kw_ptrs_.resize(slots_.size());
+    for (size_t i = 0; i < slots_.size(); ++i) {
+        slots_[i].kw->id = static_cast<int>(i);
+        kw_ptrs_[i] = slots_[i].kw;
+    }
+    xz_wake_set_keywords(&wake_, kw_ptrs_.empty() ? nullptr : kw_ptrs_.data(),
+                         static_cast<int>(kw_ptrs_.size()));
 }
 
 bool XiaozhiWake::ParseAssetsConfig(AssetsConfig& out) {
@@ -171,7 +258,6 @@ bool XiaozhiWake::InitializeWithConfig(AudioCodec* codec, const AssetsConfig& co
     std::lock_guard<std::mutex> lock(mutex_);
     codec_ = codec;
     initialized_ = false;
-    wake_words_.clear();
     FreeBuffersLocked();
 
     const void* active_blob = config.model_blob;
@@ -214,11 +300,11 @@ bool XiaozhiWake::InitializeWithConfig(AudioCodec* codec, const AssetsConfig& co
         return false;
     }
 
-    xz_wake_clear_keywords(&wake_);
+    size_t kw_bytes = 0;
+    slots_.reserve(config.keywords.size());
     for (const auto& kw : config.keywords) {
-        const int id = static_cast<int>(wake_words_.size());
         const int nt = static_cast<int>(kw.tokens.size());
-        int rc = -1;
+        bool ok = false;
         if (!kw.alt_tokens.empty()) {
             uint16_t alt_buf[XZ_WAKE_MAX_KW_TOKENS * XZ_WAKE_MAX_ALT_TOKENS] = {};
             uint8_t alt_cnt[XZ_WAKE_MAX_KW_TOKENS] = {};
@@ -233,24 +319,25 @@ bool XiaozhiWake::InitializeWithConfig(AudioCodec* codec, const AssetsConfig& co
                 }
                 alt_cnt[j] = static_cast<uint8_t>(c);
             }
-            rc = xz_wake_add_keyword_u16(&wake_, id, kw.text.c_str(), kw.tokens.data(), nt, alt_buf,
-                                         alt_cnt, XZ_WAKE_MAX_ALT_TOKENS, kw.threshold);
+            ok = AppendKeywordSlotLocked(kw.text, kw.tokens.data(), nt, alt_buf, alt_cnt,
+                                         XZ_WAKE_MAX_ALT_TOKENS, kw.threshold, 0.0f, false, true,
+                                         &kw_bytes);
         } else {
-            rc = xz_wake_add_keyword_u16(&wake_, id, kw.text.c_str(), kw.tokens.data(), nt, nullptr,
-                                         nullptr, 0, kw.threshold);
+            ok = AppendKeywordSlotLocked(kw.text, kw.tokens.data(), nt, nullptr, nullptr, 0,
+                                         kw.threshold, 0.0f, false, true, &kw_bytes);
         }
-        if (rc < 0) {
+        if (!ok) {
             ESP_LOGW(TAG, "Skipped invalid keyword '%s' (n_tokens=%d)", kw.text.c_str(), nt);
             continue;
         }
-        wake_words_.push_back(kw.text);
     }
 
-    if (wake_words_.empty()) {
+    if (slots_.empty()) {
         ESP_LOGE(TAG, "No valid keywords could be registered for XiaozhiWake");
         FreeBuffersLocked();
         return false;
     }
+    SyncKeywordsToDecoderLocked();
 
 #if CONFIG_SEND_WAKE_WORD_DATA
     if (!wake_word_audio_cache_.Initialize(16000 * 2)) {
@@ -262,10 +349,11 @@ bool XiaozhiWake::InitializeWithConfig(AudioCodec* codec, const AssetsConfig& co
     const xz_wake_model_header_t* hdr = xz_wake_model_header(&wake_);
     ESP_LOGI(TAG,
              "XiaozhiWake ready (v%d.%d.%d): %.1f KB model (ch=%u, blocks=%u), %.2f KB arena, "
-             "%u keywords (sens=%.2f, cross_alpha=%.2f, min_peak=%ld)",
+             "%u keywords (%u B, sens=%.2f, cross_alpha=%.2f, min_peak=%ld)",
              XZ_WAKE_VERSION_MAJOR, XZ_WAKE_VERSION_MINOR, XZ_WAKE_VERSION_PATCH,
              config.model_size / 1024.0f, (unsigned)hdr->ch, (unsigned)hdr->num_blocks,
-             arena_sz / 1024.0f, (unsigned)wake_words_.size(), wake_.decoder.cfg.sensitivity_offset,
+             arena_sz / 1024.0f, static_cast<unsigned>(slots_.size()),
+             static_cast<unsigned>(kw_bytes), wake_.decoder.cfg.sensitivity_offset,
              wake_.decoder.cfg.cross_head_alpha, static_cast<long>(wake_.min_pcm_peak));
     return true;
 }
@@ -280,21 +368,136 @@ bool XiaozhiWake::Initialize(AudioCodec* codec, srmodel_list_t* models_list) {
 }
 
 void XiaozhiWake::OnWakeWordDetected(std::function<void(const std::string& wake_word)> callback) {
+    std::lock_guard<std::mutex> lock(mutex_);
     wake_word_detected_callback_ = std::move(callback);
+}
+
+void XiaozhiWake::OnVoiceCommandDetected(std::function<void(const std::string& name)> callback) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    voice_command_detected_callback_ = std::move(callback);
+}
+
+void XiaozhiWake::SetVoiceCommands(const std::vector<VoiceCommandSpec>& commands) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!initialized_) {
+        return;
+    }
+
+    // Unbind before erasing/reallocating local command slots.
+    xz_wake_set_keywords(&wake_, nullptr, 0);
+    std::erase_if(slots_, [](const KeywordSlot& slot) { return slot.is_local_command; });
+
+    const xz_wake_model_header_t* hdr = xz_wake_model_header(&wake_);
+    const int is_tiny = (hdr != nullptr && hdr->ch < 96) ? 1 : 0;
+    size_t added = 0;
+    size_t cmd_bytes = 0;
+
+    for (const auto& cmd : commands) {
+        if (cmd.name.empty()) {
+            continue;
+        }
+        uint16_t parsed_toks[XZ_WAKE_MAX_KW_TOKENS] = {};
+        const uint16_t* toks = nullptr;
+        int nt = 0;
+
+        if (!cmd.tokens.empty()) {
+            if (cmd.tokens.size() > XZ_WAKE_MAX_KW_TOKENS) {
+                ESP_LOGW(TAG, "Skipped voice command '%s': too many tokens (%u)", cmd.name.c_str(),
+                         static_cast<unsigned>(cmd.tokens.size()));
+                continue;
+            }
+            toks = cmd.tokens.data();
+            nt = static_cast<int>(cmd.tokens.size());
+        } else {
+            nt = xz_wake_parse_pronunciation(cmd.pronunciation.c_str(), parsed_toks,
+                                             XZ_WAKE_MAX_KW_TOKENS);
+            if (nt <= 0) {
+                ESP_LOGW(TAG, "Skipped voice command '%s': invalid pronunciation '%s' (rc=%d)",
+                         cmd.name.c_str(), cmd.pronunciation.c_str(), nt);
+                continue;
+            }
+            toks = parsed_toks;
+        }
+
+        uint16_t alt_buf[XZ_WAKE_MAX_KW_TOKENS * XZ_WAKE_MAX_ALT_TOKENS] = {};
+        uint8_t alt_cnt[XZ_WAKE_MAX_KW_TOKENS] = {};
+        const uint16_t* alt_ptr = nullptr;
+        const uint8_t* alt_cnt_ptr = nullptr;
+        int max_alts = 0;
+        if (wake_.decoder.cfg.enable_fuzzy) {
+            if (xz_wake_expand_fuzzy_alts(toks, nt, alt_buf, alt_cnt, XZ_WAKE_MAX_ALT_TOKENS) > 0) {
+                alt_ptr = alt_buf;
+                alt_cnt_ptr = alt_cnt;
+                max_alts = XZ_WAKE_MAX_ALT_TOKENS;
+            }
+        }
+
+        const float thr = (cmd.threshold > -90.0f) ? cmd.threshold
+                                                   : xz_wake_recommend_threshold(toks, nt, is_tiny);
+        if (!AppendKeywordSlotLocked(cmd.name, toks, nt, alt_ptr, alt_cnt_ptr, max_alts, thr,
+                                     cmd.sensitivity_offset, true, cmd.enabled, &cmd_bytes)) {
+            ESP_LOGW(TAG, "Skipped voice command '%s' (n_tokens=%d)", cmd.name.c_str(), nt);
+            continue;
+        }
+        ++added;
+    }
+
+    SyncKeywordsToDecoderLocked();
+    if (added > 0) {
+        ESP_LOGI(TAG, "Registered %u local voice command(s) (%u B, active=%d)",
+                 static_cast<unsigned>(added), static_cast<unsigned>(cmd_bytes),
+                 local_commands_active_ ? 1 : 0);
+    }
+}
+
+bool XiaozhiWake::SetVoiceCommandEnabled(const std::string& name, bool enabled) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto& slot : slots_) {
+        if (slot.is_local_command && slot.kw != nullptr && slot.kw->label != nullptr &&
+            name == slot.kw->label) {
+            slot.user_enabled = enabled;
+            const uint8_t eff = (slot.user_enabled && local_commands_active_) ? 1 : 0;
+            if (slot.kw->enabled != eff) {
+                slot.kw->enabled = eff;
+                xz_wake_keyword_reset(slot.kw, wake_.decoder.cfg.decode_mode);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+void XiaozhiWake::SetLocalCommandsActive(bool active) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    local_commands_active_ = active;
+    if (!initialized_) {
+        return;
+    }
+    for (auto& slot : slots_) {
+        if (!slot.is_local_command || slot.kw == nullptr) {
+            continue;
+        }
+        const uint8_t eff = (slot.user_enabled && local_commands_active_) ? 1 : 0;
+        if (slot.kw->enabled != eff) {
+            slot.kw->enabled = eff;
+            xz_wake_keyword_reset(slot.kw, wake_.decoder.cfg.decode_mode);
+        }
+    }
 }
 
 std::vector<std::string> XiaozhiWake::GetWakeWords() const {
     std::lock_guard<std::mutex> lock(mutex_);
     std::vector<std::string> words;
     const uint8_t forced_mask = wake_.decoder.cfg.active_head_mask;
-    for (size_t i = 0; i < wake_words_.size(); ++i) {
-        if (wake_words_[i].empty())
-            continue;
-        if (forced_mask != 0 && static_cast<int>(i) < wake_.decoder.num_keywords &&
-            (wake_.decoder.keywords[i].head_mask & ~forced_mask) != 0) {
+    for (const auto& slot : slots_) {
+        if (slot.is_local_command || slot.kw == nullptr || slot.kw->label == nullptr ||
+            slot.kw->label[0] == '\0') {
             continue;
         }
-        words.push_back(wake_words_[i]);
+        if (forced_mask != 0 && (slot.kw->head_mask & ~forced_mask) != 0) {
+            continue;
+        }
+        words.emplace_back(slot.kw->label);
     }
     return words;
 }
@@ -324,53 +527,77 @@ void XiaozhiWake::FeedSamples(const int16_t* data, size_t samples, bool mono) {
     if (!initialized_ || data == nullptr || samples == 0)
         return;
 
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!running_)
-        return;
+    std::function<void(const std::string&)> wake_cb;
+    std::function<void(const std::string&)> cmd_cb;
+    std::string detected_text;
 
-    int channels =
-        (!mono && codec_ != nullptr && codec_->input_channels() > 1) ? codec_->input_channels() : 1;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!running_)
+            return;
+
+        int channels = (!mono && codec_ != nullptr && codec_->input_channels() > 1)
+                           ? codec_->input_channels()
+                           : 1;
 #if CONFIG_SEND_WAKE_WORD_DATA
-    if (channels == 1) {
-        wake_word_audio_cache_.Store(data, samples);
-    } else {
-        int16_t tmp[XZ_WAKE_FBANK_FRAME_SHIFT];
-        size_t n_frames = samples / static_cast<size_t>(channels);
-        size_t pos = 0;
-        while (pos < n_frames) {
-            size_t chunk = n_frames - pos;
-            if (chunk > XZ_WAKE_FBANK_FRAME_SHIFT)
-                chunk = XZ_WAKE_FBANK_FRAME_SHIFT;
-            for (size_t i = 0; i < chunk; ++i) {
-                tmp[i] = data[(pos + i) * static_cast<size_t>(channels)];
+        if (channels == 1) {
+            wake_word_audio_cache_.Store(data, samples);
+        } else {
+            int16_t tmp[XZ_WAKE_FBANK_FRAME_SHIFT];
+            size_t n_frames = samples / static_cast<size_t>(channels);
+            size_t pos = 0;
+            while (pos < n_frames) {
+                size_t chunk = n_frames - pos;
+                if (chunk > XZ_WAKE_FBANK_FRAME_SHIFT)
+                    chunk = XZ_WAKE_FBANK_FRAME_SHIFT;
+                for (size_t i = 0; i < chunk; ++i) {
+                    tmp[i] = data[(pos + i) * static_cast<size_t>(channels)];
+                }
+                wake_word_audio_cache_.Store(tmp, chunk);
+                pos += chunk;
             }
-            wake_word_audio_cache_.Store(tmp, chunk);
-            pos += chunk;
         }
-    }
 #endif
 
-    xz_wake_result_t res;
-    int hit = (channels == 1) ? xz_wake_feed(&wake_, data, samples, &res)
-                              : xz_wake_feed_interleaved(&wake_, data, samples, channels, 0, &res);
-    if (res.suppressed_quiet && res.keyword_id >= 0) {
-        uint32_t now_ms = esp_log_timestamp();
-        if (now_ms - last_suppressed_log_ms_ >= 2000) {
-            last_suppressed_log_ms_ = now_ms;
-            ESP_LOGI(TAG, "Suppressed low-energy trigger '%s' (llr=%.3f, peak=%ld < %ld)",
-                     res.label ? res.label : "", res.score, static_cast<long>(res.pcm_peak),
-                     static_cast<long>(wake_.min_pcm_peak));
+        xz_wake_result_t res;
+        int hit = (channels == 1)
+                      ? xz_wake_feed(&wake_, data, samples, &res)
+                      : xz_wake_feed_interleaved(&wake_, data, samples, channels, 0, &res);
+        if (res.suppressed_quiet && res.keyword_id >= 0) {
+            uint32_t now_ms = esp_log_timestamp();
+            if (now_ms - last_suppressed_log_ms_ >= 2000) {
+                last_suppressed_log_ms_ = now_ms;
+                ESP_LOGI(TAG, "Suppressed low-energy trigger '%s' (llr=%.3f, peak=%ld < %ld)",
+                         res.label ? res.label : "", res.score, static_cast<long>(res.pcm_peak),
+                         static_cast<long>(wake_.min_pcm_peak));
+            }
+        }
+        if (hit > 0 && res.keyword_id >= 0 && res.keyword_id < static_cast<int>(slots_.size())) {
+            const auto& slot = slots_[res.keyword_id];
+            detected_text = (slot.kw && slot.kw->label) ? slot.kw->label : "";
+            if (slot.is_local_command) {
+                ESP_LOGI(
+                    TAG,
+                    "Voice command detected: %s (llr=%.3f, peak=%ld, dur=%d, nb=%d, worst=%.2f)",
+                    detected_text.c_str(), res.score, static_cast<long>(res.pcm_peak),
+                    res.dur_frames, res.active_nb, res.worst_token_lp);
+                cmd_cb = voice_command_detected_callback_;
+            } else {
+                last_detected_wake_word_ = detected_text;
+                ESP_LOGI(TAG, "Detected: %s (llr=%.3f, peak=%ld, dur=%d, nb=%d, worst=%.2f)",
+                         last_detected_wake_word_.c_str(), res.score,
+                         static_cast<long>(res.pcm_peak), res.dur_frames, res.active_nb,
+                         res.worst_token_lp);
+                running_ = false;
+                wake_cb = wake_word_detected_callback_;
+            }
         }
     }
-    if (hit > 0 && res.keyword_id >= 0 && res.keyword_id < static_cast<int>(wake_words_.size())) {
-        last_detected_wake_word_ = wake_words_[res.keyword_id];
-        ESP_LOGI(TAG, "Detected: %s (llr=%.3f, peak=%ld, dur=%d, nb=%d, worst=%.2f)",
-                 last_detected_wake_word_.c_str(), res.score, static_cast<long>(res.pcm_peak),
-                 res.dur_frames, res.active_nb, res.worst_token_lp);
-        running_ = false;
-        if (wake_word_detected_callback_) {
-            wake_word_detected_callback_(last_detected_wake_word_);
-        }
+
+    if (wake_cb) {
+        wake_cb(detected_text);
+    } else if (cmd_cb) {
+        cmd_cb(detected_text);
     }
 }
 

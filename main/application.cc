@@ -120,6 +120,9 @@ void Application::Initialize() {
     callbacks.on_wake_word_detected = [this](const std::string& wake_word) {
         xEventGroupSetBits(event_group_, MAIN_EVENT_WAKE_WORD_DETECTED);
     };
+    callbacks.on_voice_command_detected = [this](const std::string& name) {
+        Schedule([this, name]() { HandleVoiceCommand(name); });
+    };
     callbacks.on_vad_change = [this](bool speaking) {
         xEventGroupSetBits(event_group_, MAIN_EVENT_VAD_CHANGE);
     };
@@ -130,6 +133,8 @@ void Application::Initialize() {
         notify_player_.OnPlaybackProgress(playback_id, media_position_ms);
     };
     audio_service_.SetCallbacks(callbacks);
+    audio_service_.SetLocalCommandsActive(GetDeviceState() == kDeviceStateIdle);
+    SyncVoiceCommands(true);
 
     // Load local fonts, images and speech models before starting the network. A pending
     // update must finish first: these resources can reference the partition being rewritten.
@@ -142,6 +147,7 @@ void Application::Initialize() {
 
     // Add state change listeners
     state_machine_.AddStateChangeListener([this](DeviceState old_state, DeviceState new_state) {
+        audio_service_.SetLocalCommandsActive(new_state == kDeviceStateIdle);
         xEventGroupSetBits(event_group_, MAIN_EVENT_STATE_CHANGED);
     });
 
@@ -1589,6 +1595,92 @@ bool Application::UpgradeFirmware(const std::string& url, const std::string& ver
         vTaskDelay(pdMS_TO_TICKS(1000));  // Brief pause to show message
         Reboot();
         return true;
+    }
+}
+
+void Application::AddVoiceCommand(VoiceCommand command) {
+    if (command.name.empty()) {
+        ESP_LOGW(TAG, "Ignoring voice command with empty name");
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = std::find_if(voice_commands_.begin(), voice_commands_.end(),
+                               [&](const VoiceCommand& existing) {
+                                   return existing.name == command.name;
+                               });
+        if (it != voice_commands_.end()) {
+            *it = std::move(command);
+        } else {
+            voice_commands_.push_back(std::move(command));
+        }
+    }
+    SyncVoiceCommands();
+}
+
+void Application::RemoveVoiceCommand(const std::string& name) {
+    bool removed = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto count = std::erase_if(voice_commands_, [&](const VoiceCommand& existing) {
+            return existing.name == name;
+        });
+        removed = count > 0;
+    }
+    if (removed) {
+        SyncVoiceCommands();
+    }
+}
+
+void Application::SetVoiceCommandEnabled(const std::string& name, bool enabled) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto& cmd : voice_commands_) {
+            if (cmd.name == name) {
+                cmd.enabled = enabled;
+                break;
+            }
+        }
+    }
+    audio_service_.SetVoiceCommandEnabled(name, enabled);
+}
+
+void Application::SyncVoiceCommands(bool skip_if_empty) {
+    std::vector<VoiceCommandSpec> specs;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (skip_if_empty && voice_commands_.empty()) {
+            return;
+        }
+        specs.reserve(voice_commands_.size());
+        for (const auto& cmd : voice_commands_) {
+            specs.push_back(cmd.ToSpec());
+        }
+    }
+    audio_service_.SetVoiceCommands(specs);
+}
+
+void Application::HandleVoiceCommand(const std::string& name) {
+    if (GetDeviceState() != kDeviceStateIdle) {
+        ESP_LOGD(TAG, "Ignoring local voice command '%s' in state %d", name.c_str(),
+                 static_cast<int>(GetDeviceState()));
+        return;
+    }
+    std::function<void()> callback;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& cmd : voice_commands_) {
+            if (cmd.name == name) {
+                if (cmd.enabled) {
+                    callback = cmd.callback;
+                }
+                break;
+            }
+        }
+    }
+    if (callback) {
+        ESP_LOGI(TAG, "Executing local voice command: %s", name.c_str());
+        callback();
     }
 }
 

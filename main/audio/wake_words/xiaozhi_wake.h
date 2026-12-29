@@ -1,12 +1,15 @@
 #ifndef XIAOZHI_WAKE_H
 #define XIAOZHI_WAKE_H
 
+#include <esp_heap_caps.h>
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
 
+#include "voice_command.h"
 #include "wake_word.h"
 #if CONFIG_SEND_WAKE_WORD_DATA
 #include <freertos/FreeRTOS.h>
@@ -41,7 +44,7 @@ public:
     XiaozhiWake();
     ~XiaozhiWake() override;
 
-    // Lightweight probe that reads assets index.json without allocating XiaozhiWake (~19.7 KB).
+    // Lightweight probe that reads assets index.json without allocating XiaozhiWake (~6.5 KB).
     static bool ParseAssetsConfig(AssetsConfig& out);
 
     bool Initialize(AudioCodec* codec, srmodel_list_t* models_list) override;
@@ -49,6 +52,10 @@ public:
     void Feed(const std::vector<int16_t>& data) override;
     void FeedMono(const int16_t* data, size_t samples);
     void OnWakeWordDetected(std::function<void(const std::string& wake_word)> callback) override;
+    void OnVoiceCommandDetected(std::function<void(const std::string& name)> callback);
+    void SetVoiceCommands(const std::vector<VoiceCommandSpec>& commands);
+    bool SetVoiceCommandEnabled(const std::string& name, bool enabled);
+    void SetLocalCommandsActive(bool active);
     void Start() override;
     void Stop() override;
     size_t GetFeedSize() override;
@@ -58,18 +65,38 @@ public:
     std::vector<std::string> GetWakeWords() const override;
 
 private:
+    struct HeapCapsDeleter {
+        void operator()(void* ptr) const {
+            if (ptr != nullptr) {
+                heap_caps_free(ptr);
+            }
+        }
+    };
+
+    struct KeywordSlot {
+        bool is_local_command = false;
+        bool user_enabled = true;
+        std::unique_ptr<uint8_t, HeapCapsDeleter> storage;
+        xz_wake_keyword_t* kw = nullptr;
+    };
+
+    static constexpr uint8_t kKeywordFlagLocalCommand = 1;
+
     AudioCodec* codec_ = nullptr;
     void* psram_weights_ = nullptr;  // On PSRAM boards, copy aligned weights for faster inference
     void* arena_buf_ = nullptr;      // Single 16-byte aligned internal SRAM arena (8-20 KB)
     xz_wake_t wake_ = {};
     bool initialized_ = false;
+    bool local_commands_active_ = false;
 
-    std::vector<std::string> wake_words_;
+    std::vector<KeywordSlot> slots_;
+    std::vector<xz_wake_keyword_t*> kw_ptrs_;
     std::atomic<bool> running_{false};
     uint32_t last_suppressed_log_ms_ = 0;
     mutable std::mutex mutex_;
     std::string last_detected_wake_word_;
     std::function<void(const std::string&)> wake_word_detected_callback_;
+    std::function<void(const std::string&)> voice_command_detected_callback_;
 
 #if CONFIG_SEND_WAKE_WORD_DATA
     WakeWordAudioCache wake_word_audio_cache_;
@@ -84,6 +111,11 @@ private:
 #endif
 
     void FreeBuffersLocked();
+    bool AppendKeywordSlotLocked(const std::string& label, const uint16_t* tokens, int n_tokens,
+                                 const uint16_t* alt_toks, const uint8_t* alt_cnts, int max_alts,
+                                 float custom_threshold, float sensitivity_offset,
+                                 bool is_local_command, bool user_enabled, size_t* out_bytes);
+    void SyncKeywordsToDecoderLocked();
     void FeedSamples(const int16_t* data, size_t samples, bool mono);
 };
 

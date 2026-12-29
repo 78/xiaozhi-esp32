@@ -104,6 +104,11 @@ void AudioService::Initialize(AudioCodec* codec) {
             callbacks_.on_wake_word_detected(wake_word);
         }
     });
+    audio_engine_->OnVoiceCommandDetected([this](const std::string& name) {
+        if (callbacks_.on_voice_command_detected) {
+            callbacks_.on_voice_command_detected(name);
+        }
+    });
 
     esp_timer_create_args_t audio_power_timer_args = {
         .callback =
@@ -822,6 +827,24 @@ void AudioService::EnableDeviceAec(bool enable) {
         audio_engine_->EnableDeviceAec(enable);
     } else {
         ESP_LOGI(TAG, "Deferring AEC change until the audio engine is initialized");
+    }
+}
+
+void AudioService::SetVoiceCommands(const std::vector<VoiceCommandSpec>& commands) {
+    if (audio_engine_) {
+        audio_engine_->SetVoiceCommands(commands);
+    }
+}
+
+void AudioService::SetVoiceCommandEnabled(const std::string& name, bool enabled) {
+    if (audio_engine_) {
+        audio_engine_->SetVoiceCommandEnabled(name, enabled);
+    }
+}
+
+void AudioService::SetLocalCommandsActive(bool active) {
+    if (audio_engine_) {
+        audio_engine_->SetLocalCommandsActive(active);
     }
 }
 

@@ -18,6 +18,7 @@
 #include "protocol.h"
 #include "ota.h"
 #include "audio_service.h"
+#include "voice_command.h"
 #include "device_state.h"
 #include "device_state_machine.h"
 #include "notify/notify_player.h"
@@ -113,6 +114,9 @@ public:
 
     void Reboot();
     void WakeWordInvoke(const std::string& wake_word);
+    void AddVoiceCommand(VoiceCommand command);
+    void RemoveVoiceCommand(const std::string& name);
+    void SetVoiceCommandEnabled(const std::string& name, bool enabled);
     bool UpgradeFirmware(const std::string& url, const std::string& version = "");
     bool CanEnterSleepMode();
     void SendMcpMessage(const std::string& payload);
@@ -135,6 +139,7 @@ private:
 
     std::mutex mutex_;
     std::deque<std::function<void()>> main_tasks_;
+    std::vector<VoiceCommand> voice_commands_;
     std::unique_ptr<Protocol> protocol_;
     EventGroupHandle_t event_group_ = nullptr;
     esp_timer_handle_t clock_timer_handle_ = nullptr;
@@ -196,6 +201,8 @@ private:
     void HandleNetworkDisconnectedEvent();
     void HandleActivationDoneEvent();
     void HandleWakeWordDetectedEvent();
+    void SyncVoiceCommands(bool skip_if_empty = false);
+    void HandleVoiceCommand(const std::string& name);
     void ContinueOpenAudioChannel(ListeningMode mode);
     void BeginWakeWordInvoke(const std::string& wake_word);
     void ContinueWakeWordInvoke(const std::string& wake_word);
