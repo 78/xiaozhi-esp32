@@ -178,3 +178,6 @@ dependencies:
   m5stack/m5pm1: ^1.0.7
 
   cube32esp/xpowerslib: ^0.3.3
+
+  # 系统信息查询接口（组件未提供 GetUserAgent，由 main/system_info.cc 本地扩充）
+  smallin/my-sysinfo: ^1.1.4
