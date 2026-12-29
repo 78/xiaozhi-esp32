@@ -323,7 +323,7 @@ class AssetsTest(unittest.TestCase):
         # Firmware targets use unsigned char when calculating the packed byte checksum.
         compilation = subprocess.run(
             compiler + ["-std=c++17", "-fno-exceptions", "-fno-rtti", "-funsigned-char",
-                        "-DHAVE_LVGL=1",
+                        "-DHAVE_LVGL=1", "-DASSETS_DISABLE_BUNDLEFS=1",
                         "-DTEXT_FONT_SIZE=16", "-DTEXT_FONT_BPP=4", *cjson_flags,
                         f"-I{build}", f"-I{ROOT / 'main'}", f"-I{ROOT / 'main/display'}",
                         f"-I{ROOT / 'main/display/lvgl_display'}",

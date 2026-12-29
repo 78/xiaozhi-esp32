@@ -42,6 +42,7 @@ set(SOURCES "audio/audio_codec.cc"
             "settings.cc"
             "device_state_machine.cc"
             "assets.cc"
+            "assets_bundlefs.cc"
             "main.cc"
             )
 
@@ -1264,6 +1265,7 @@ idf_component_register(SRCS ${SOURCES}
                         fatfs
                         xiaozhi-fonts
                         xiaozhi-wake
+                        bundlefs
                         ${MAIN_PRIV_REQUIRES_EXTRA}
                     )
 

@@ -271,6 +271,89 @@ class ConfiguredAssetsTest(unittest.TestCase):
             self.assertIn("requires selected, available", result.stderr)
             self.assertFalse((root / "unused.bin").exists())
 
+    def test_bundlefs_builds_self_describing_bundles_without_index_json(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import bundlefs_packer
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            font = root / "font_noto_sans_common_16_4.bin"
+            font.write_bytes(b"CBIN" + b"\x11" * 100)
+            emoji_dir = root / "twemoji_32"
+            emoji_dir.mkdir()
+            (emoji_dir / "neutral.png").write_bytes(b"\x89PNG" + b"\x22" * 33)
+            (emoji_dir / "happy.png").write_bytes(b"\x89PNG" + b"\x33" * 77)
+            extra_dir = root / "extra_eaf"
+            extra_dir.mkdir()
+            (extra_dir / "happy.eaf").write_bytes(b"EAF1" + b"\x44" * 29)
+            xzwk = root / "tiny.xzwk"
+            xzwk.write_bytes(b"XZWK" + b"\x55" * 1200)
+            output = root / "assets_bundlefs.bin"
+
+            ok = BUILD.build_assets_bundlefs(
+                None,
+                None,
+                str(font),
+                str(emoji_dir),
+                str(extra_dir),
+                str(output),
+                partition_size=1024 * 1024,
+                font_bundle_id="noto-v1",
+                entry_capacity=16,
+                xiaozhi_wake_model=str(xzwk),
+                xiaozhi_wake_defaults={
+                    "language_mode": "zh",
+                    "keywords": [{"text": "你好小智", "tokens": [224, 134, 349, 396]}],
+                },
+            )
+            self.assertTrue(ok)
+            raw = output.read_bytes()
+            self.assertLess(len(raw), 1024 * 1024)  # Trimmed image
+
+            geom, files = bundlefs_packer.read_bundlefs_image(raw)
+            self.assertEqual(geom.partition_size, 1024 * 1024)
+            self.assertEqual(geom.entry_capacity, 16)
+            self.assertEqual(set(files.keys()), {"wake", "font", "emoji"})
+            self.assertNotIn("index.json", files)
+
+            wake_meta, wake_entries = bundlefs_packer.read_bundle(files["wake"])
+            self.assertEqual(wake_meta["engine"], "xiaozhi_wake")
+            self.assertEqual(wake_meta["defaults"]["keywords"][0]["text"], "你好小智")
+            self.assertEqual(wake_entries["model.xzwk"], xzwk.read_bytes())
+
+            font_meta, font_entries = bundlefs_packer.read_bundle(files["font"])
+            self.assertEqual(
+                font_meta,
+                {"charset": "common", "size": 16, "bpp": 4, "bundle": "noto-v1"},
+            )
+            self.assertEqual(font_entries["font.cbin"], font.read_bytes())
+
+            emoji_meta, emoji_entries = bundlefs_packer.read_bundle(files["emoji"])
+            self.assertEqual(emoji_meta["collection"], "twemoji_32")
+            self.assertEqual(emoji_entries["neutral"], (emoji_dir / "neutral.png").read_bytes())
+            self.assertEqual(emoji_entries["happy"], (emoji_dir / "happy.png").read_bytes())
+            self.assertEqual(emoji_entries["happy.eaf"], (extra_dir / "happy.eaf").read_bytes())
+
+    def test_bundlefs_rejects_oversized_payload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            xzwk = root / "huge.xzwk"
+            xzwk.write_bytes(b"XZWK" + b"\x00" * (200 * 1024))
+            output = root / "assets_bundlefs.bin"
+            # 128 KiB partition leaves only 1 data block (64 KiB)
+            ok = BUILD.build_assets_bundlefs(
+                None,
+                None,
+                None,
+                None,
+                None,
+                str(output),
+                partition_size=128 * 1024,
+                xiaozhi_wake_model=str(xzwk),
+            )
+            self.assertFalse(ok)
+            self.assertFalse(output.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

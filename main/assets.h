@@ -40,6 +40,7 @@ public:
                   std::function<void(int progress, size_t speed)> progress_callback);
     bool Apply(bool refresh_display_theme = true);
     bool GetAssetData(const std::string& name, void*& ptr, size_t& size);
+    bool GetBundleData(const std::string& name, const void*& ptr, size_t& size);
 
     inline bool partition_valid() const { return partition_valid_; }
     inline std::string default_assets_url() const { return default_assets_url_; }
@@ -65,7 +66,48 @@ private:
         virtual void UnApplyPartition(Assets* assets) = 0;
         virtual bool GetAssetData(Assets* assets, const std::string& name, void*& ptr,
                                   size_t& size) = 0;
+        virtual bool GetBundleData(Assets* assets, const std::string& name, const void*& ptr,
+                                   size_t& size) {
+            (void)assets;
+            (void)name;
+            (void)ptr;
+            (void)size;
+            return false;
+        }
     };
+
+#ifndef ASSETS_DISABLE_BUNDLEFS
+    class BundleFsStrategy : public AssetStrategy {
+    public:
+        BundleFsStrategy() = default;
+        ~BundleFsStrategy() override;
+
+        static bool HasBundleFsPartition(const esp_partition_t* partition);
+
+        bool Apply(Assets* assets, bool refresh_display_theme = true) override;
+        bool InitializePartition(Assets* assets) override;
+        void UnApplyPartition(Assets* assets) override;
+        bool GetAssetData(Assets* assets, const std::string& name, void*& ptr,
+                          size_t& size) override;
+        bool GetBundleData(Assets* assets, const std::string& name, const void*& ptr,
+                           size_t& size) override;
+
+    private:
+        struct Storage;
+        enum class Slot : uint8_t {
+            kWake = 0,
+            kFont = 1,
+            kEmoji = 2,
+            kSkin = 3,
+            kCount = 4,
+        };
+
+        bool MapSlot(Slot slot, const char* name);
+        void ReleaseStorage();
+
+        Storage* storage_ = nullptr;
+    };
+#endif
 
     class LvglStrategy : public AssetStrategy {
     public:

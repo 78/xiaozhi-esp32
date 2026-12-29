@@ -1,6 +1,7 @@
 #include "esp_multinet.h"
 #include "assets.h"
 #include "audio_service.h"
+#include "runtime/bundle/bundle.h"
 #include "system_info.h"
 
 #include <esp_log.h>
@@ -33,25 +34,14 @@ EspMultiNet::~EspMultiNet() {
 }
 
 void EspMultiNet::ParseWakenetModelConfig() {
-    // Read index.json
-    auto& assets = Assets::GetInstance();
-    void* ptr = nullptr;
-    size_t size = 0;
-    if (!assets.GetAssetData("index.json", ptr, size)) {
-        ESP_LOGE(TAG, "Failed to read index.json");
-        return;
-    }
-    cJSON* root = cJSON_ParseWithLength(static_cast<char*>(ptr), size);
-    if (root == nullptr) {
-        ESP_LOGE(TAG, "Failed to parse index.json");
-        return;
-    }
-    cJSON* multinet_model = cJSON_GetObjectItem(root, "multinet_model");
-    if (cJSON_IsObject(multinet_model)) {
-        cJSON* language = cJSON_GetObjectItem(multinet_model, "language");
-        cJSON* duration = cJSON_GetObjectItem(multinet_model, "duration");
-        cJSON* threshold = cJSON_GetObjectItem(multinet_model, "threshold");
-        cJSON* commands = cJSON_GetObjectItem(multinet_model, "commands");
+    auto apply_multinet_json = [this](const cJSON* multinet_model) {
+        if (!cJSON_IsObject(multinet_model)) {
+            return;
+        }
+        const cJSON* language = cJSON_GetObjectItem(multinet_model, "language");
+        const cJSON* duration = cJSON_GetObjectItem(multinet_model, "duration");
+        const cJSON* threshold = cJSON_GetObjectItem(multinet_model, "threshold");
+        const cJSON* commands = cJSON_GetObjectItem(multinet_model, "commands");
         if (cJSON_IsString(language)) {
             language_ = language->valuestring;
         }
@@ -63,11 +53,11 @@ void EspMultiNet::ParseWakenetModelConfig() {
         }
         if (cJSON_IsArray(commands)) {
             for (int i = 0; i < cJSON_GetArraySize(commands); i++) {
-                cJSON* command = cJSON_GetArrayItem(commands, i);
+                const cJSON* command = cJSON_GetArrayItem(commands, i);
                 if (cJSON_IsObject(command)) {
-                    cJSON* command_name = cJSON_GetObjectItem(command, "command");
-                    cJSON* text = cJSON_GetObjectItem(command, "text");
-                    cJSON* action = cJSON_GetObjectItem(command, "action");
+                    const cJSON* command_name = cJSON_GetObjectItem(command, "command");
+                    const cJSON* text = cJSON_GetObjectItem(command, "text");
+                    const cJSON* action = cJSON_GetObjectItem(command, "action");
                     if (cJSON_IsString(command_name) && cJSON_IsString(text) &&
                         cJSON_IsString(action)) {
                         commands_.push_back(
@@ -78,7 +68,36 @@ void EspMultiNet::ParseWakenetModelConfig() {
                 }
             }
         }
+    };
+
+    auto& assets = Assets::GetInstance();
+    const void* bundle_ptr = nullptr;
+    size_t bundle_size = 0;
+    if (assets.GetBundleData("wake", bundle_ptr, bundle_size)) {
+        bundle_t bundle{};
+        if (bundle_open(bundle_ptr, bundle_size, &bundle)) {
+            const cJSON* meta = bundle_meta(&bundle);
+            if (meta != nullptr) {
+                apply_multinet_json(cJSON_GetObjectItemCaseSensitive(meta, "multinet"));
+            }
+            bundle_close(&bundle);
+        }
+        return;
     }
+
+    // Legacy assets.bin fallback: read index.json
+    void* ptr = nullptr;
+    size_t size = 0;
+    if (!assets.GetAssetData("index.json", ptr, size)) {
+        ESP_LOGE(TAG, "Failed to read index.json");
+        return;
+    }
+    cJSON* root = cJSON_ParseWithLength(static_cast<char*>(ptr), size);
+    if (root == nullptr) {
+        ESP_LOGE(TAG, "Failed to parse index.json");
+        return;
+    }
+    apply_multinet_json(cJSON_GetObjectItem(root, "multinet_model"));
     cJSON_Delete(root);
 }
 
