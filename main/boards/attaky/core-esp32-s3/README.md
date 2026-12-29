@@ -36,7 +36,9 @@ The Media I/O module is required for voice features.
 - After 10 minutes idle, the device enters deep sleep. The wake word does not work then. A short
   press on the power key restarts the device.
 
-Change both times on the advanced page of the Wi-Fi setup. Enter 0 to turn one off.
+Change both times on the advanced page of the Wi-Fi setup. Enter 0 to turn one off. The page also
+has a switch for deep sleep. Its help text names the BOOT button for waking the device; on this
+board it is the power key.
 
 ## Build
 

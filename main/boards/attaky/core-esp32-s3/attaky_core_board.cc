@@ -3,6 +3,7 @@
 #include "button.h"
 #include "codecs/no_audio_codec.h"
 #include "config.h"
+#include "deep_sleep_power.h"
 #include "display/lcd_display.h"
 #include "power_save_timer.h"
 #include "settings.h"
@@ -583,6 +584,9 @@ private:
         power_save_timer_->OnExitSleepMode([this]() { TurnScreenOn(); });
         power_save_timer_->OnShutdownRequest([this]() {
             power_save_timer_->SetDeepSleepOnShutdown(GPIO_NUM_NC);
+            if (!IsDeepSleepPowerOffEnabled()) {
+                return;
+            }
             bool armed = false;
             for (int i = 0; i < WAKEUP_ARM_ATTEMPTS && !armed; ++i) {
                 armed = ArmPowerKeyWakeup();
@@ -636,6 +640,8 @@ public:
     virtual Display* GetDisplay() override { return display_; }
 
     virtual Backlight* GetBacklight() override { return &GetCoreBacklight(); }
+
+    virtual bool SupportsDeepSleepPowerOff() override { return true; }
 
     virtual void SetPowerSaveLevel(PowerSaveLevel level) override {
         if (level != PowerSaveLevel::LOW_POWER) {
