@@ -11,7 +11,7 @@ engine.
 
 | Target | Engine | Wake word | Uplink processing |
 | --- | --- | --- | --- |
-| ESP32-S3 / ESP32-P4 / ESP32-S31 | `AfeAudioEngine` | `XiaozhiWake` (`xiaozhi-wake`), `EspMultiNet` fed from AFE output, or `EspWakeNet` inside AFE | FD AEC + VAD when audio processing is enabled |
+| ESP32-S3 / ESP32-P4 / ESP32-S31 | `AfeAudioEngine` | `XiaozhiWake` (`xiaozhi-wake`), `EspMultiNet` fed from AFE output, or `EspWakeNet` inside AFE | `xiaozhi-aec` + AFE VAD when audio processing is enabled |
 | ESP32 / ESP32-C3 / ESP32-C5 / ESP32-C6 | `LiteAudioEngine` | `XiaozhiWake` (`xiaozhi-wake`) or standalone `EspWakeNet` when configured | Raw mono PCM |
 
 `AfeAudioEngine` owns a single FD AFE instance. WakeNet and voice uplink share
@@ -31,9 +31,13 @@ removes the matching hint, preserving newer messages and alerts. Disabled or fai
 wake-word detection and startup errors suppress the hint; subsequent idle transitions
 do not repeat it.
 
-The AFE configuration currently uses `FD_LOW_COST` AEC with
-`AEC_NLP_LEVEL_VERYAGGR`. WebRTC/NSNet noise suppression is intentionally
-disabled because the project does not ship an NSNet model.
+Device-side AEC is handled exclusively upstream by `xiaozhi-aec` (`78/xiaozhi-aec`:
+128 ms Two-Path PBFDKF linear front-end + 58.4 KB Int8 neural residual echo
+suppressor) whenever the codec supplies a playback reference channel. ESP-SR AEC
+is disabled (`aec_init = false`), and `xiaozhi-aec` feeds echo-cancelled mono PCM
+(`M`) into the FD AFE for VAD and optional WakeNet detection. WebRTC/NSNet noise
+suppression is intentionally disabled because the project does not ship an NSNet
+model.
 
 When wake-word audio upload is enabled, the most recent two seconds of PCM are
 stored in a single 64 KB PSRAM ring buffer. `EspWakeNet`, `EspMultiNet`, and
@@ -100,7 +104,9 @@ flowchart LR
 - `AudioInputTask` reads codec input and feeds the selected engine.
 - `AudioOutputTask` drains decoded PCM to the codec output.
 - `OpusCodecTask` encodes uplink PCM and decodes downlink packets.
-- `AfeAudioEngine` has its own AFE fetch task on S3/P4/S31.
+- `AfeAudioEngine` runs its AFE fetch task (`audio_afe`) and, when a playback
+  reference channel is present, a dedicated `xiaozhi-aec` task (`audio_xzaec`) on
+  S3/P4/S31.
 
 The audio power timer still enables and disables codec ADC/DAC channels based on
 activity; the engine refactor does not change that policy.

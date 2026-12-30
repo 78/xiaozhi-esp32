@@ -17,6 +17,7 @@
 
 #include "audio_engine.h"
 #include "wake_words/wake_word_audio_cache.h"
+#include "xiaozhi_aec.h"
 
 class EspMultiNet;
 class XiaozhiWake;
@@ -99,6 +100,15 @@ private:
     std::vector<int16_t> input_buffer_;
     std::vector<int16_t> output_buffer_;
     std::mutex input_buffer_mutex_;
+    xz_aec_t* xz_aec_ = nullptr;
+    TaskHandle_t aec_task_ = nullptr;
+    StaticTask_t* aec_task_buffer_ = nullptr;
+    StackType_t* aec_task_stack_ = nullptr;
+    std::condition_variable aec_cv_;
+    std::mutex afe_feed_mutex_;
+    std::atomic<bool> aec_reset_pending_{false};
+    std::atomic<bool> aec_stop_{false};
+    std::atomic<bool> aec_task_exited_{false};
 
     std::function<void(const std::string&)> wake_word_detected_callback_;
     std::function<void(const std::string&)> voice_command_detected_callback_;
@@ -117,8 +127,8 @@ private:
     std::condition_variable wake_word_cv_;
 
     void ProcessingTask();
+    void AecTask();
     void UpdateActiveState();
-    void UpdateAecState();
     void ApplyAfeControls();
     void ApplyPendingReset();
     void OutputRawAudio(const std::vector<int16_t>& data);
