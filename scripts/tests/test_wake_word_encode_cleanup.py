@@ -28,8 +28,10 @@ class WakeWordEncodeCleanupTest(unittest.TestCase):
     def test_encode_tasks_free_large_buffers_before_vtaskdelete(self):
         afe_cc = (ROOT / 'main/audio/engines/afe_audio_engine.cc').read_text(encoding='utf8')
         xz_cc = (ROOT / 'main/audio/wake_words/xiaozhi_wake.cc').read_text(encoding='utf8')
+        mn_cc = (ROOT / 'main/audio/wake_words/esp_multinet.cc').read_text(encoding='utf8')
         afe_method = block(afe_cc, 'void AfeAudioEngine::EncodeWakeWordData()')
         xz_method = block(xz_cc, 'void XiaozhiWake::EncodeWakeWordData()')
+        mn_method = block(mn_cc, 'void EspMultiNet::EncodeWakeWordData()')
 
         code = r"""
 #include <cassert>
@@ -113,6 +115,7 @@ static size_t g_max_live_during_encode = 0;
 
 struct XiaozhiWake;
 static XiaozhiWake* g_active_xz_wake = nullptr;
+static std::mutex* g_active_mutex = nullptr;
 
 int64_t esp_timer_get_time() { return 1000; }
 void* heap_caps_malloc(size_t n, int) { return std::malloc(n ? n : 1); }
@@ -201,9 +204,29 @@ struct AfeAudioEngine {
     }
 };
 
+struct EspMultiNet {
+    FakeCache wake_word_audio_cache_;
+    std::deque<std::vector<uint8_t>> wake_word_opus_;
+    std::mutex wake_word_mutex_;
+    std::condition_variable wake_word_cv_;
+    TaskHandle_t wake_word_encode_task_ = nullptr;
+    StaticTask_t* wake_word_encode_task_buffer_ = nullptr;
+    StackType_t* wake_word_encode_task_stack_ = nullptr;
+
+    void EncodeWakeWordData();
+    ~EspMultiNet() {
+        if (wake_word_encode_task_stack_) heap_caps_free(wake_word_encode_task_stack_);
+        if (wake_word_encode_task_buffer_) heap_caps_free(wake_word_encode_task_buffer_);
+    }
+};
+
 void vTaskDelete(void*) {
     ++g_task_deletes;
     assert(g_live_input_allocs == 0);
+    if (g_active_mutex != nullptr) {
+        assert(g_active_mutex->try_lock());
+        g_active_mutex->unlock();
+    }
     if (g_active_xz_wake != nullptr) {
         assert(!g_active_xz_wake->wake_word_encode_task_running_);
     }
@@ -213,12 +236,15 @@ void vTaskDelete(void*) {
 
 @xz_method
 
+@mn_method
+
 static void reset_counters() {
     g_open_count = 0;
     g_close_count = 0;
     g_task_deletes = 0;
     g_max_live_during_encode = 0;
     g_active_xz_wake = nullptr;
+    g_active_mutex = nullptr;
     assert(g_live_input_allocs == 0);
 }
 
@@ -269,6 +295,7 @@ int main() {
     {
         XiaozhiWake xz;
         g_active_xz_wake = &xz;
+        g_active_mutex = &xz.wake_word_mutex_;
         xz.EncodeWakeWordData();
         assert(g_open_count == 1 && g_close_count == 0 && g_task_deletes == 1);
         assert(xz.wake_word_audio_cache_.cleared);
@@ -277,10 +304,39 @@ int main() {
         assert(xz.wake_word_opus_.back().empty());
     }
 
+    // 5. EspMultiNet normal encode path
+    reset_counters();
+    g_fail_open = false;
+    {
+        EspMultiNet mn;
+        g_active_mutex = &mn.wake_word_mutex_;
+        mn.EncodeWakeWordData();
+        assert(g_open_count == 1 && g_close_count == 1 && g_task_deletes == 1);
+        assert(g_max_live_during_encode == 1);
+        assert(mn.wake_word_audio_cache_.cleared);
+        assert(mn.wake_word_opus_.size() == 3);
+        assert(mn.wake_word_opus_.back().empty());
+    }
+
+    // 6. EspMultiNet encoder-open failure path (must unlock wake_word_mutex_ before vTaskDelete)
+    reset_counters();
+    g_fail_open = true;
+    {
+        EspMultiNet mn;
+        g_active_mutex = &mn.wake_word_mutex_;
+        mn.EncodeWakeWordData();
+        assert(g_open_count == 1 && g_close_count == 0 && g_task_deletes == 1);
+        assert(mn.wake_word_audio_cache_.cleared);
+        assert(mn.wake_word_opus_.size() == 1);
+        assert(mn.wake_word_opus_.back().empty());
+    }
+
     return 0;
 }
 """
-        code = code.replace('@afe_method', afe_method).replace('@xz_method', xz_method)
+        code = (code.replace('@afe_method', afe_method)
+                    .replace('@xz_method', xz_method)
+                    .replace('@mn_method', mn_method))
         self.compile_and_run(code)
 
     def compile_and_run(self, code):
