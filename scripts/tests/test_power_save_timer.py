@@ -190,6 +190,34 @@ int main(int argc, char** argv) {
     assert(argc == 2);
     std::string test = argv[1];
 
+    if (test == "sleep_inhibit_wakes_and_rearms") {
+        bool inhibited = true;
+        wake_word_running = true;
+        PowerSaveTimer timer(160, 300);
+        int entered = 0, exited = 0;
+        timer.SetSleepInhibitCallback([&]() { return inhibited; });
+        timer.OnEnterSleepMode([&]() { ++entered; });
+        timer.OnExitSleepMode([&]() { ++exited; });
+        timer.SetEnabled(true);
+        Tick(900);
+        assert(entered == 0 && wake_word_running && !light_sleep_enabled);
+        inhibited = false;
+        Tick(299);
+        assert(entered == 0);
+        Tick(1);
+        assert(entered == 1 && !wake_word_running && light_sleep_enabled);
+        // Inhibiting an already sleeping board restores its wake-word detector.
+        inhibited = true;
+        Tick(1);
+        assert(exited == 1 && wake_word_running && !light_sleep_enabled);
+        inhibited = false;
+        Tick(299);
+        assert(entered == 1);
+        Tick(1);
+        assert(entered == 2 && !wake_word_running && light_sleep_enabled);
+        return 0;
+    }
+
     if (test == "activity_exits_active_sleep") {
         wake_word_running = true;
         PowerSaveTimer sleeping(160, 2, 5);
@@ -461,6 +489,9 @@ int main(int argc, char** argv) {
 
     def test_request_once_per_idle_cycle(self):
         self.run_case("once")
+
+    def test_sleep_inhibit_restores_wake_word_and_restarts_idle_countdown(self):
+        self.run_case("sleep_inhibit_wakes_and_rearms")
 
     def test_wakeup_rearms_request(self):
         self.run_case("wake")

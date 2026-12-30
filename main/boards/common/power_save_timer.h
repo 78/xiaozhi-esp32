@@ -14,6 +14,9 @@ public:
     // A disabled-to-enabled transition starts a fresh idle cycle. Re-enabling an
     // already enabled timer leaves the current countdown and request unchanged.
     void SetEnabled(bool enabled);
+    // Set before enabling the timer. Called on the esp_timer task; must not block.
+    // An inhibited tick wakes an already sleeping board and resets its idle cycle.
+    void SetSleepInhibitCallback(std::function<bool()> callback);
     void OnEnterSleepMode(std::function<void()> callback);
     void OnExitSleepMode(std::function<void()> callback);
     // Called at most once per idle cycle, on the esp_timer task. WakeUp(), a
@@ -49,6 +52,7 @@ private:
     gpio_num_t deep_sleep_wake_button_ = GPIO_NUM_NC;
 
     std::function<void()> on_enter_sleep_mode_;
+    std::function<bool()> sleep_inhibit_callback_;
     std::function<void()> on_exit_sleep_mode_;
     std::function<void()> on_shutdown_request_;
 };

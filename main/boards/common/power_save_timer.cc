@@ -88,6 +88,10 @@ void PowerSaveTimer::ApplySettings() {
     }
 }
 
+void PowerSaveTimer::SetSleepInhibitCallback(std::function<bool()> callback) {
+    sleep_inhibit_callback_ = callback;
+}
+
 void PowerSaveTimer::OnEnterSleepMode(std::function<void()> callback) {
     on_enter_sleep_mode_ = callback;
 }
@@ -105,6 +109,11 @@ void PowerSaveTimer::SetDeepSleepOnShutdown(gpio_num_t wake_button) {
 }
 
 void PowerSaveTimer::PowerSaveCheck() {
+    if (sleep_inhibit_callback_ && sleep_inhibit_callback_()) {
+        WakeUp();
+        return;
+    }
+
     // Pick up sleep timer changes saved through the web config without a reboot.
     ApplySettings();
 
