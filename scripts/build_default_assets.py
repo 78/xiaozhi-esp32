@@ -1055,10 +1055,6 @@ def build_assets_bundlefs(wakenet_model_paths, multinet_model_paths, text_font_p
                 emoji_entries, meta=emoji_meta if emoji_meta else None
             )
 
-        if not bundles:
-            print("Warning: No bundles to build for BundleFS image")
-            return False
-
         image = bundlefs_packer.make_bundlefs_image(
             bundles,
             partition_size=partition_size,
@@ -1225,6 +1221,15 @@ def main():
     if (not wakenet_model_paths and not multinet_model_paths and not text_font_path and
             not emoji_collection_path and not extra_files_path and not multinet_model_info and
             not args.xiaozhi_wake_model):
+        if args.format == 'bundlefs' and args.max_size:
+            print("No initial bundles selected; generating empty BundleFS v3 volume")
+            success = build_assets_bundlefs(
+                None, None, None, None, None, args.output,
+                partition_size=args.max_size, entry_capacity=args.entry_capacity)
+            if not success:
+                sys.exit(1)
+            print("Build completed successfully!")
+            return
         print("Warning: No assets to build (no SR models, text font, emoji collection, extra files, or custom wake word)")
         # Create an empty assets.bin file
         os.makedirs(os.path.dirname(args.output) or '.', exist_ok=True)

@@ -438,6 +438,6 @@ Phase 2 中 `BundleFsStrategy` 刻意保持**只读**（`Mount` + `Map` + `Apply
 
 1. **全平台统一 `entry_capacity = 16`**：小智 `assets` 分区统一使用 `16`（最多容纳 16 个 Bundle，Catalog 常驻统一为 ~2.0–2.2 KB；`Mount()` 仍自动兼容 Flash 上任意 `entry_capacity`）。
 2. **旧 `assets.bin` 同样支持 NVS 覆盖唤醒词**：NVS `xiaozhi_wake/config` 在 BundleFS 和旧 `assets.bin` 模式下均优先覆盖，无需先迁移分区即可通过 NVS/USB 改唤醒词。
-3. **Phase 2 保持 `--format legacy` 默认**：过渡期不影响现有 CI 与发版，待 Phase 3 工具链就绪后再将默认切换为 `--format bundlefs`。
+3. **默认构建格式**：`main/CMakeLists.txt` 对 `assets` 分区 ≥ 2 MB 且非 emote 样式的 `CONFIG_FLASH_DEFAULT_ASSETS` 构建默认启用 `--format bundlefs`；紧凑的 1 MB 4MB-Flash 布局（`partitions/v2/4m.csv`）与 emote 板子保留旧版 `assets.bin`，同时 `scripts/build_default_assets.py --format` 仍支持显式指定。
 4. **PSRAM 板子将 `BundleFs` 对象本体放入 PSRAM**：在 `CONFIG_SPIRAM` 目标上将 `BundleFs` + `PartitionBlockStorage` 分配在 PSRAM，内部 SRAM 增量接近 0。
 5. **Phase 2 保持极简边界**：固件侧 `BundleFsStrategy` 仅做只读挂载；不实现 `extra` / `sound` 槽位代码；`wake` 统一使用通用 `Bundle` v1（去掉裸 `.xzwk` 特殊分支）。

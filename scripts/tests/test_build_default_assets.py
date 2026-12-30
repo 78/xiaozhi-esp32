@@ -354,6 +354,37 @@ class ConfiguredAssetsTest(unittest.TestCase):
             self.assertFalse(ok)
             self.assertFalse(output.exists())
 
+    def test_bundlefs_empty_volume_on_no_assets(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import bundlefs_packer
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sdkconfig = root / "sdkconfig"
+            sdkconfig.write_text("CONFIG_WAKE_WORD_DISABLED=y\n", encoding="utf-8")
+            output = root / "empty_bundlefs.bin"
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/build_default_assets.py"),
+                    "--sdkconfig",
+                    str(sdkconfig),
+                    "--output",
+                    str(output),
+                    "--format",
+                    "bundlefs",
+                    "--max_size",
+                    "0x200000",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            geom, files = bundlefs_packer.read_bundlefs_image(output.read_bytes())
+            self.assertEqual(geom.partition_size, 0x200000)
+            self.assertEqual(files, {})
+
 
 if __name__ == "__main__":
     unittest.main()

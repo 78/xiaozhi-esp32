@@ -1484,6 +1484,19 @@ function(build_default_assets_bin)
     partition_table_get_partition_info(assets_partition_size "--partition-name assets" "size")
     if(assets_partition_size)
         list(APPEND BUILD_ARGS "--max_size" "${assets_partition_size}")
+        # Default to BundleFS v3 on >= 2 MB non-emote assets partitions so fresh
+        # 2.8+ full-image flashes ship with modular wake/font/emoji slots ready.
+        # Tight 1 MB 4MB-flash maps (e.g. guition/jc4827w543, esp-hi) stay on
+        # legacy assets.bin where 64 KiB block rounding would exceed 15 blocks.
+        if(NOT CONFIG_USE_EMOTE_MESSAGE_STYLE)
+            math(EXPR ASSETS_PARTITION_BYTES "${assets_partition_size}")
+            if(ASSETS_PARTITION_BYTES GREATER_EQUAL 2097152)
+                list(APPEND BUILD_ARGS "--format" "bundlefs")
+                list(APPEND DEFAULT_ASSETS_DEPENDENCIES
+                    "${PROJECT_DIR}/scripts/bundlefs_packer.py"
+                )
+            endif()
+        endif()
     endif()
 
     # Create custom command to build assets

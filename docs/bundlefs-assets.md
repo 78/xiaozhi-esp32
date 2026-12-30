@@ -439,6 +439,6 @@ With BundleFS + NVS, browser-based `esptool-js` Web Serial tools can act as a un
 
 1. **Uniform `entry_capacity = 16`**: XiaoZhi `assets` partitions standardize on `entry_capacity = 16` across all targets (supports up to 16 Bundles, keeps resident catalog at ~2.0–2.2 KB everywhere; `Mount()` remains compatible with any on-flash `entry_capacity`).
 2. **NVS `xiaozhi_wake` override on legacy `assets.bin`**: Enabled on both BundleFS and legacy `assets.bin` partitions, allowing immediate NVS/USB wake-word customization without requiring prior partition migration.
-3. **Default build format during Phase 2**: Keep `--format legacy` as the default in `scripts/build_default_assets.py` during Phase 2 bring-up, switching the default to `--format bundlefs` once Phase 3 tooling is live.
+3. **Default build format**: `main/CMakeLists.txt` defaults `CONFIG_FLASH_DEFAULT_ASSETS` (non-emote) builds with `>= 2 MB` `assets` partitions to `--format bundlefs`; tight 1 MB 4MB-flash maps (`partitions/v2/4m.csv`) and emote boards stay on legacy `assets.bin`, while `scripts/build_default_assets.py --format` remains explicitly selectable.
 4. **PSRAM placement on `CONFIG_SPIRAM` targets**: Allocate the `BundleFs` + `PartitionBlockStorage` container in PSRAM on PSRAM-equipped boards so internal SRAM overhead stays near zero.
 5. **Phase 2 minimalism**: Firmware `BundleFsStrategy` is read-only (`Mount`/`Map`/`Apply`); no `extra`/`sound` slot code; `wake` always uses Generic `Bundle` v1 (no raw `.xzwk` fallback branch).
