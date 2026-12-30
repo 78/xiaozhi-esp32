@@ -11,7 +11,11 @@
 #include "wha103_display.h"
 #include "wifi_board.h"
 
+#include <esp_adc/adc_cali.h>
+#include <esp_adc/adc_cali_scheme.h>
 #include <esp_adc/adc_oneshot.h>
+#include <esp_efuse_table.h>
+#include <esp_timer.h>
 #include <atomic>
 
 #include <driver/i2c_master.h>
@@ -19,9 +23,9 @@
 #include <esp_lcd_panel_vendor.h>
 #include <esp_log.h>
 
-#define TAG "Wha103LocalBoard"
+#define TAG "Wha103Board"
 
-class Wha103LocalBoard : public WifiBoard {
+class Wha103Board : public WifiBoard {
 private:
     i2c_master_bus_handle_t codec_i2c_bus_;
     esp_lcd_panel_io_handle_t panel_io_ = nullptr;
@@ -31,67 +35,120 @@ private:
     PowerSaveTimer* power_save_timer_ = nullptr;
     PressToTalkMcpTool* press_to_talk_tool_ = nullptr;
 
-    std::atomic<int> battery_level_{-1};
-    std::atomic<bool> battery_keep_awake_{false};
+    static constexpr int kBatteryVoltageDividerRatio = 2;
 
-    static void BatteryTask(void* arg) {
-        auto* self = static_cast<Wha103LocalBoard*>(arg);
-        adc_oneshot_unit_handle_t adc = nullptr;
+    adc_oneshot_unit_handle_t battery_adc_ = nullptr;
+    adc_cali_handle_t battery_adc_cali_ = nullptr;
+    esp_timer_handle_t battery_timer_ = nullptr;
+    Wha103BatteryEstimate battery_estimate_;
+    unsigned battery_readings_ = 0;
+    int last_logged_battery_level_ = -1;
+    bool last_logged_keep_awake_ = false;
+    std::atomic<int> battery_level_{-1};
+
+    void InitializeBatteryMonitor() {
         adc_oneshot_unit_init_cfg_t unit_config = {};
         unit_config.unit_id = ADC_UNIT_1;
         adc_oneshot_chan_cfg_t channel_config = {};
         channel_config.atten = ADC_ATTEN_DB_12;
         channel_config.bitwidth = ADC_BITWIDTH_12;
-        esp_err_t err = adc_oneshot_new_unit(&unit_config, &adc);
+        esp_err_t err = adc_oneshot_new_unit(&unit_config, &battery_adc_);
         if (err == ESP_OK) {
-            err = adc_oneshot_config_channel(adc, ADC_CHANNEL_2, &channel_config);
+            err = adc_oneshot_config_channel(battery_adc_, ADC_CHANNEL_2, &channel_config);
         }
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "Battery ADC unavailable: %s", esp_err_to_name(err));
-            if (adc) {
-                adc_oneshot_del_unit(adc);
+            if (battery_adc_) {
+                adc_oneshot_del_unit(battery_adc_);
+                battery_adc_ = nullptr;
             }
-            vTaskDelete(nullptr);
             return;
         }
-        Wha103BatteryEstimate estimate;
-        unsigned readings = 0;
-        int last_level = -1;
-        bool last_keep_awake = false;
-        while (true) {
-            int sum = 0, samples = 0;
-            for (int i = 0; i < 16; ++i) {
-                int raw = 0;
-                if (adc_oneshot_read(adc, ADC_CHANNEL_2, &raw) == ESP_OK) {
-                    sum += raw;
-                    ++samples;
-                }
+
+#if ADC_CALI_SCHEME_CURVE_FITTING_SUPPORTED
+        adc_cali_curve_fitting_config_t cali_config = {};
+        cali_config.unit_id = ADC_UNIT_1;
+        cali_config.chan = ADC_CHANNEL_2;
+        cali_config.atten = ADC_ATTEN_DB_12;
+        cali_config.bitwidth = ADC_BITWIDTH_12;
+        err = adc_cali_create_scheme_curve_fitting(&cali_config, &battery_adc_cali_);
+#else
+        err = ESP_ERR_NOT_SUPPORTED;
+#endif
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Battery ADC calibration unavailable: %s", esp_err_to_name(err));
+            adc_oneshot_del_unit(battery_adc_);
+            battery_adc_ = nullptr;
+            return;
+        }
+
+        esp_timer_create_args_t timer_args = {
+            .callback =
+                [](void* arg) {
+                    auto* self = static_cast<Wha103Board*>(arg);
+                    self->SampleBattery();
+                },
+            .arg = this,
+            .dispatch_method = ESP_TIMER_TASK,
+            .name = "wha103_battery",
+            .skip_unhandled_events = true,
+        };
+        ESP_ERROR_CHECK(esp_timer_create(&timer_args, &battery_timer_));
+        ESP_ERROR_CHECK(esp_timer_start_once(battery_timer_, 1000000));
+    }
+
+    // Runs on ESP_TIMER_TASK (same task as PowerSaveTimer::PowerSaveCheck).
+    void SampleBattery() {
+        int sum = 0;
+        int samples = 0;
+        int avg_raw = -1;
+        int pin_mv = -1;
+        for (int i = 0; i < 16; ++i) {
+            int raw = 0;
+            if (adc_oneshot_read(battery_adc_, ADC_CHANNEL_2, &raw) == ESP_OK) {
+                sum += raw;
+                ++samples;
             }
-            if (samples > 0) {
-                estimate.AddReading(sum / samples);
+        }
+        if (samples > 0) {
+            avg_raw = sum / samples;
+            if (avg_raw > 0 && avg_raw < 4095 && battery_adc_cali_ != nullptr &&
+                adc_cali_raw_to_voltage(battery_adc_cali_, avg_raw, &pin_mv) == ESP_OK) {
+                battery_estimate_.AddReading(pin_mv * kBatteryVoltageDividerRatio);
             } else {
-                estimate.Invalidate();
-                ESP_LOGW(TAG, "Battery ADC read failed; estimate unavailable");
+                battery_estimate_.Invalidate();
             }
-            self->battery_level_.store(estimate.level());
-            self->battery_keep_awake_.store(estimate.keep_awake());
-            if (estimate.keep_awake() != last_keep_awake ||
-                (estimate.level() >= 0) != (last_level >= 0) || readings % 6 == 0) {
-                ESP_LOGI(TAG,
-                         "Battery estimate=%d%% raw_adc=%d samples=%d keep_awake=%d "
-                         "(charging state unknown)",
-                         estimate.level(), estimate.raw(), samples, estimate.keep_awake());
-            }
-            last_level = estimate.level();
-            last_keep_awake = estimate.keep_awake();
-            ++readings;
-            vTaskDelay(pdMS_TO_TICKS(readings < 3 ? 1000 : 5000));
+        } else {
+            battery_estimate_.Invalidate();
+            ESP_LOGW(TAG, "Battery ADC read failed; estimate unavailable");
+        }
+        const int level = battery_estimate_.level();
+        const bool keep_awake = battery_estimate_.keep_awake();
+        battery_level_.store(level);
+
+        if (power_save_timer_) {
+            power_save_timer_->SetEnabled(!keep_awake);
+        }
+
+        if (keep_awake != last_logged_keep_awake_ ||
+            (level >= 0) != (last_logged_battery_level_ >= 0) || battery_readings_ % 6 == 0) {
+            ESP_LOGI(TAG,
+                     "Battery estimate=%d%% vbat=%dmV pin=%dmV raw_adc=%d samples=%d keep_awake=%d "
+                     "(charging state unknown)",
+                     level, battery_estimate_.millivolts(), pin_mv, avg_raw, samples, keep_awake);
+        }
+        last_logged_battery_level_ = level;
+        last_logged_keep_awake_ = keep_awake;
+        ++battery_readings_;
+
+        if (battery_timer_) {
+            const uint64_t next_us = battery_readings_ < 3 ? 1000000ULL : 5000000ULL;
+            ESP_ERROR_CHECK(esp_timer_start_once(battery_timer_, next_us));
         }
     }
 
     void InitializePowerSaveTimer() {
         power_save_timer_ = new PowerSaveTimer(160, 300);
-        power_save_timer_->SetSleepInhibitCallback([this]() { return battery_keep_awake_.load(); });
         power_save_timer_->OnEnterSleepMode([this]() { GetDisplay()->SetPowerSaveMode(true); });
         power_save_timer_->OnExitSleepMode([this]() { GetDisplay()->SetPowerSaveMode(false); });
         power_save_timer_->SetEnabled(true);
@@ -114,7 +171,9 @@ private:
         };
         ESP_ERROR_CHECK(i2c_new_master_bus(&i2c_bus_cfg, &codec_i2c_bus_));
 
-        // Verify the codec identity before starting the board peripherals.
+        // This board burns ESP_EFUSE_VDD_SPI_AS_GPIO which permanently affects
+        // incompatible boards, so verify the ES8311 chip ID registers (0xFD/0xFE
+        // == 0x83/0x11) before continuing (matching xmini-c3).
         if (!IsEs8311Present()) {
             while (true) {
                 ESP_LOGE(
@@ -228,15 +287,34 @@ private:
     }
 
 public:
-    Wha103LocalBoard() : boot_button_(BOOT_BUTTON_GPIO) {
+    Wha103Board() : boot_button_(BOOT_BUTTON_GPIO) {
         InitializeCodecI2c();
         InitializeSsd1306Display();
         InitializeButtons();
         InitializePowerSaveTimer();
         InitializeTools();
+        InitializeBatteryMonitor();
 
-        if (xTaskCreate(BatteryTask, "battery", 3072, this, 1, nullptr) != pdPASS) {
-            ESP_LOGE(TAG, "Unable to create battery sampling task");
+        // Configure ESP32-C3 VDD_SPI pin as GPIO11 for the speaker PA enable.
+        // Kept last (after ES8311 chip ID verification) to avoid burning eFuse on wrong hardware.
+        esp_efuse_write_field_bit(ESP_EFUSE_VDD_SPI_AS_GPIO);
+    }
+
+    ~Wha103Board() override {
+        if (battery_timer_) {
+            esp_timer_stop(battery_timer_);
+            esp_timer_delete(battery_timer_);
+            battery_timer_ = nullptr;
+        }
+        if (battery_adc_cali_) {
+#if ADC_CALI_SCHEME_CURVE_FITTING_SUPPORTED
+            adc_cali_delete_scheme_curve_fitting(battery_adc_cali_);
+#endif
+            battery_adc_cali_ = nullptr;
+        }
+        if (battery_adc_) {
+            adc_oneshot_del_unit(battery_adc_);
+            battery_adc_ = nullptr;
         }
     }
 
@@ -266,4 +344,4 @@ public:
     }
 };
 
-DECLARE_BOARD(Wha103LocalBoard);
+DECLARE_BOARD(Wha103Board);

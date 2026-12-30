@@ -17,14 +17,15 @@ public:
         if (battery_label_ == nullptr || status_label_ == nullptr) {
             return;
         }
-        percentage_label_ = lv_label_create(lv_obj_get_parent(battery_label_));
-        lv_obj_set_style_text_font(percentage_label_, &lv_font_montserrat_12, 0);
+        lv_obj_t* right_icons = lv_obj_get_parent(battery_label_);
+        percentage_label_ = lv_label_create(right_icons);
         lv_label_set_text(percentage_label_, "--%");
-        lv_obj_move_to_index(percentage_label_, 0);
-        lv_obj_set_style_pad_column(lv_obj_get_parent(battery_label_), 2, 0);
+        // Insert immediately before battery_label_ so mute_label_ remains leftmost.
+        lv_obj_move_to_index(percentage_label_, lv_obj_get_index(battery_label_));
+        lv_obj_set_style_pad_column(right_icons, 2, 0);
 
-        // Reserve the right side for ~100% plus the icon; keep long status text scrollable.
-        lv_obj_set_width(status_label_, width_ - 16 - 68);
+        // Reserve the right side for 100% plus the icon; keep long status text scrollable.
+        lv_obj_set_width(status_label_, width_ - 16 - 60);
         lv_obj_align(status_label_, LV_ALIGN_LEFT_MID, 16, 0);
     }
 
@@ -45,7 +46,7 @@ public:
             battery_icon_ = nullptr;
             snprintf(text, sizeof(text), "--%%");
         } else {
-            snprintf(text, sizeof(text), "~%d%%", level);
+            snprintf(text, sizeof(text), "%d%%", level);
         }
         lv_label_set_text(percentage_label_, text);
         shown_level_ = level;
