@@ -60,6 +60,7 @@ private:
     LcdDisplay* display_;
     PowerManager* power_manager_ = nullptr;
     PowerSaveTimer* power_save_timer_ = nullptr;
+    bool touch_initialized_ = false;
 
     void InitializePowerManager() {
         power_manager_ = new PowerManager(BATTERY_CHARGING_PIN, BATTERY_ADC_PIN, BATTERY_EN_PIN);
@@ -148,12 +149,87 @@ private:
         if (ret == ESP_OK)
         {
             const lvgl_port_touch_cfg_t touch_cfg = {
-                .disp = lv_display_get_default(), 
+                .disp = lv_display_get_default(),
                 .handle = touch_handle,
             };
-            lvgl_port_add_touch(&touch_cfg);
-            ESP_LOGI(TAG, "Touch panel initialized successfully");
+            if (lvgl_port_add_touch(&touch_cfg) != nullptr) {
+                touch_initialized_ = true;
+                ESP_LOGI(TAG, "Touch panel initialized successfully");
+            } else {
+                ESP_LOGE(TAG, "Failed to add touch input device to LVGL");
+            }
+        } else {
+            ESP_LOGE(TAG, "Failed to initialize CST816 touch controller: %s", esp_err_to_name(ret));
         }
+    }
+
+    // 在顶层叠加透明点击区，把触摸事件接到实际功能上（不改变原有显示内容）
+    void InitializeTouchUI() {
+        if (!touch_initialized_) {
+            ESP_LOGW(TAG, "Touch UI not installed: touch controller unavailable");
+            return;
+        }
+        DisplayLockGuard lock(display_);
+
+        auto create_tap_zone = [](lv_coord_t width, lv_coord_t height,
+                                  lv_align_t align, lv_coord_t x, lv_coord_t y,
+                                  lv_event_cb_t callback, void* user_data) {
+            lv_obj_t* tap = lv_obj_create(lv_layer_top());
+            lv_obj_remove_style_all(tap);
+            lv_obj_set_size(tap, width, height);
+            lv_obj_align(tap, align, x, y);
+            lv_obj_clear_flag(tap, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_add_flag(tap, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_style_bg_opa(tap, LV_OPA_TRANSP, 0);
+            lv_obj_add_event_cb(tap, callback, LV_EVENT_CLICKED, user_data);
+        };
+
+        // 中央表情区域：点击开始/结束对话
+        create_tap_zone(110, 110, LV_ALIGN_CENTER, 0, 0,
+            [](lv_event_t* e) {
+                auto* self = static_cast<CustomBoard*>(lv_event_get_user_data(e));
+                Application::GetInstance().Schedule([self]() {
+                    if (self->power_save_timer_ != nullptr) {
+                        self->power_save_timer_->WakeUp();
+                    }
+                    Application::GetInstance().ToggleChatState();
+                });
+            }, this);
+
+        // 左下角：音量减；右下角：音量加
+        create_tap_zone(48, 48, LV_ALIGN_BOTTOM_LEFT, 16, -16,
+            [](lv_event_t* e) {
+                auto* self = static_cast<CustomBoard*>(lv_event_get_user_data(e));
+                Application::GetInstance().Schedule([self]() {
+                    if (self->power_save_timer_ != nullptr) {
+                        self->power_save_timer_->WakeUp();
+                    }
+                    auto codec = Board::GetInstance().GetAudioCodec();
+                    if (codec == nullptr) return;
+                    auto volume = codec->output_volume() - 10;
+                    if (volume < 0) volume = 0;
+                    codec->SetOutputVolume(volume);
+                    Board::GetInstance().GetDisplay()->ShowNotification(Lang::Strings::VOLUME + std::to_string(volume / 10));
+                });
+            }, this);
+
+        create_tap_zone(48, 48, LV_ALIGN_BOTTOM_RIGHT, -16, -16,
+            [](lv_event_t* e) {
+                auto* self = static_cast<CustomBoard*>(lv_event_get_user_data(e));
+                Application::GetInstance().Schedule([self]() {
+                    if (self->power_save_timer_ != nullptr) {
+                        self->power_save_timer_->WakeUp();
+                    }
+                    auto codec = Board::GetInstance().GetAudioCodec();
+                    if (codec == nullptr) return;
+                    auto volume = codec->output_volume() + 10;
+                    if (volume > 100) volume = 100;
+                    codec->SetOutputVolume(volume);
+                    Board::GetInstance().GetDisplay()->ShowNotification(Lang::Strings::VOLUME + std::to_string(volume / 10));
+                });
+            }, this);
+
+        ESP_LOGI(TAG, "Touch UI installed (center: chat toggle, bottom corners: volume)");
     }
 
     void InitializeLcdDisplay() {
@@ -294,6 +370,7 @@ public:
         InitializeSpi();
         InitializeLcdDisplay();
         InitializeTouch();
+        InitializeTouchUI();
         InitializeButtons();
         InitializeTools();
         GetBacklight()->RestoreBrightness();
