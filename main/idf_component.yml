@@ -39,6 +39,10 @@ dependencies:
     - if: target not in [esp32]
   78/xiaozhi-fonts: ~2.0.0
   78/xiaozhi-wake: ~0.2.3
+  78/xiaozhi-aec:
+    version: ~0.1.0
+    rules:
+    - if: target in [esp32s3, esp32p4, esp32s31]
   78/bundlefs: ~0.3.0
   espressif/led_strip: ~3.0.3
   espressif/esp_codec_dev: ~1.6.2
