@@ -356,6 +356,32 @@ sys.exit(%d)
             )
             self.assertEqual(exit_code, 2)
 
+    def test_accepts_xiaozhi_wake_models(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = self.create_source(root)
+            for model in ("xzwake_tiny", "xzwake_small"):
+                output = root / f"output-{model}"
+                exit_code = firmware_builder.main(
+                    [
+                        "--board-dir",
+                        "xmini/c3",
+                        "--board-name",
+                        "xmini-c3",
+                        "--language",
+                        "zh-CN",
+                        "--wake-word",
+                        model,
+                        "--source-dir",
+                        str(source),
+                        "--output-dir",
+                        str(output),
+                    ]
+                )
+                self.assertEqual(exit_code, 0)
+                manifest = json.loads((output / "manifest.json").read_text())
+                self.assertEqual(manifest["wake_word"], model)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1354,6 +1354,9 @@ if(NOTO_FONTS_COMPONENT_PATH)
     set(NOTO_FONTS_PATH "${NOTO_FONTS_COMPONENT_PATH}")
 endif()
 
+# Find xiaozhi-wake component dynamically (local components/ or managed_components/)
+find_component_by_pattern("xiaozhi-wake" XIAOZHI_WAKE_COMPONENT XIAOZHI_WAKE_COMPONENT_PATH)
+
 if(CONFIG_BOARD_TYPE_ESP_VOCAT OR CONFIG_BOARD_TYPE_CYBERAI_VOCAT_V2_0 OR CONFIG_BOARD_TYPE_CYBERAI_VOCAT_V2_1)
     find_component_by_pattern("esp_emote_assets" EMOTE_ASSETS_COMPONENT EMOTE_ASSETS_PATH)
     if(EMOTE_ASSETS_PATH)
@@ -1480,6 +1483,22 @@ function(build_default_assets_bin)
     list(APPEND BUILD_ARGS "--esp_sr_model_path" "${ESP_SR_MODEL_PATH}")
     list(APPEND BUILD_ARGS "--noto_fonts_path" "${NOTO_FONTS_PATH}")
 
+    if(CONFIG_USE_XIAOZHI_WAKE)
+        if(CONFIG_XIAOZHI_WAKE_MODEL_SMALL)
+            set(XIAOZHI_WAKE_MODEL_FILE "${XIAOZHI_WAKE_COMPONENT_PATH}/models/xzwk-v1-small.xzwk")
+        else()
+            set(XIAOZHI_WAKE_MODEL_FILE "${XIAOZHI_WAKE_COMPONENT_PATH}/models/xzwk-v1-tiny.xzwk")
+        endif()
+        if(NOT EXISTS "${XIAOZHI_WAKE_MODEL_FILE}")
+            message(FATAL_ERROR
+                "XiaozhiWake model not found: ${XIAOZHI_WAKE_MODEL_FILE} "
+                "(ensure 78/xiaozhi-wake >= 0.2.1)"
+            )
+        endif()
+        list(APPEND BUILD_ARGS "--xiaozhi_wake_model" "${XIAOZHI_WAKE_MODEL_FILE}")
+        list(APPEND DEFAULT_ASSETS_DEPENDENCIES "${XIAOZHI_WAKE_MODEL_FILE}")
+    endif()
+
     # Enforce assets.bin fits the flash partition (e.g. ESP-HI 4MB map uses 1MB assets).
     partition_table_get_partition_info(assets_partition_size "--partition-name assets" "size")
     if(assets_partition_size)
@@ -1589,6 +1608,26 @@ function(configure_assets_models assets_source assets_output)
         "--esp_sr_model_path" "${ESP_SR_MODEL_PATH}"
         "--name_length" "${ASSETS_NAME_LENGTH}"
     )
+    set(MODEL_DEPENDENCIES
+        "${assets_source}"
+        "${SDKCONFIG}"
+        "${PROJECT_DIR}/scripts/build_default_assets.py"
+    )
+    if(CONFIG_USE_XIAOZHI_WAKE)
+        if(CONFIG_XIAOZHI_WAKE_MODEL_SMALL)
+            set(XIAOZHI_WAKE_MODEL_FILE "${XIAOZHI_WAKE_COMPONENT_PATH}/models/xzwk-v1-small.xzwk")
+        else()
+            set(XIAOZHI_WAKE_MODEL_FILE "${XIAOZHI_WAKE_COMPONENT_PATH}/models/xzwk-v1-tiny.xzwk")
+        endif()
+        if(NOT EXISTS "${XIAOZHI_WAKE_MODEL_FILE}")
+            message(FATAL_ERROR
+                "XiaozhiWake model not found: ${XIAOZHI_WAKE_MODEL_FILE} "
+                "(ensure 78/xiaozhi-wake >= 0.2.1)"
+            )
+        endif()
+        list(APPEND MODEL_ARGS "--xiaozhi_wake_model" "${XIAOZHI_WAKE_MODEL_FILE}")
+        list(APPEND MODEL_DEPENDENCIES "${XIAOZHI_WAKE_MODEL_FILE}")
+    endif()
     partition_table_get_partition_info(assets_limit "--partition-name assets" "size")
     if(assets_limit)
         list(APPEND MODEL_ARGS "--max_size" "${assets_limit}")
@@ -1596,7 +1635,7 @@ function(configure_assets_models assets_source assets_output)
     add_custom_command(
         OUTPUT "${assets_output}"
         COMMAND python ${PROJECT_DIR}/scripts/build_default_assets.py ${MODEL_ARGS}
-        DEPENDS "${assets_source}" "${SDKCONFIG}" "${PROJECT_DIR}/scripts/build_default_assets.py"
+        DEPENDS ${MODEL_DEPENDENCIES}
         COMMENT "Configuring speech models in custom assets"
         VERBATIM
     )

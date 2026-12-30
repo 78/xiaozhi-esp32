@@ -28,7 +28,7 @@ from typing import Any, Sequence
 SAFE_BOARD_DIR = re.compile(r"^[a-z0-9][a-z0-9._/-]*$")
 SAFE_REPORTED_IDENTIFIER = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
 SAFE_JOB_ID = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
-SAFE_WAKE_WORD = re.compile(r"^(?:disabled|nihaoxiaozhi|wn9[sl]?_[a-z0-9_]+)$")
+SAFE_WAKE_WORD = re.compile(r"^(?:disabled|nihaoxiaozhi|xzwake_(?:tiny|small)|wn9[sl]?_[a-z0-9_]+)$")
 ARTIFACTS = {
     "ota": Path("build/xiaozhi.bin"),
     "full": Path("build/merged-binary.bin"),

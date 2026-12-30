@@ -385,6 +385,69 @@ class ConfiguredAssetsTest(unittest.TestCase):
             self.assertEqual(geom.partition_size, 0x200000)
             self.assertEqual(files, {})
 
+    def test_xiaozhi_wake_auto_defaults_for_bundlefs_and_legacy(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import bundlefs_packer
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            xzwk = root / "xzwk-v1-tiny.xzwk"
+            xzwk.write_bytes(b"XZWK" + b"\x01\x00\x00\x00" + b"\x22" * 2048)
+
+            zh_sdk = root / "sdkconfig.zh"
+            zh_sdk.write_text(
+                "CONFIG_LANGUAGE_ZH_CN=y\nCONFIG_USE_XIAOZHI_WAKE=y\n",
+                encoding="utf-8",
+            )
+            bf_out = root / "zh_bundlefs.bin"
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/build_default_assets.py"),
+                    "--sdkconfig", str(zh_sdk),
+                    "--output", str(bf_out),
+                    "--format", "bundlefs",
+                    "--max_size", "0x200000",
+                    "--xiaozhi_wake_model", str(xzwk),
+                ],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            _, files = bundlefs_packer.read_bundlefs_image(bf_out.read_bytes())
+            meta, entries = bundlefs_packer.read_bundle(files["wake"])
+            self.assertEqual(meta["engine"], "xiaozhi_wake")
+            self.assertEqual(meta["model"], "xzwk-v1-tiny")
+            self.assertEqual(meta["variant"], "tiny")
+            self.assertEqual(meta["defaults"]["language_mode"], "auto")
+            self.assertEqual(meta["defaults"]["keywords"][0]["text"], "你好小智")
+            self.assertEqual(entries["model.xzwk"], xzwk.read_bytes())
+
+            en_sdk = root / "sdkconfig.en"
+            en_sdk.write_text(
+                "CONFIG_LANGUAGE_EN_US=y\nCONFIG_USE_XIAOZHI_WAKE=y\n",
+                encoding="utf-8",
+            )
+            legacy_out = root / "en_legacy.bin"
+            res_leg = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/build_default_assets.py"),
+                    "--sdkconfig", str(en_sdk),
+                    "--output", str(legacy_out),
+                    "--format", "legacy",
+                    "--max_size", "0x100000",
+                    "--xiaozhi_wake_model", str(xzwk),
+                ],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(res_leg.returncode, 0, res_leg.stderr)
+            leg_files = BUILD.read_assets_entries(str(legacy_out))
+            self.assertIn("xiaozhi_wake.xzwk", leg_files)
+            idx = json.loads(leg_files["index.json"][0])
+            self.assertEqual(idx["xiaozhi_wake"]["model"], "xiaozhi_wake.xzwk")
+            self.assertEqual(idx["xiaozhi_wake"]["language_mode"], "auto")
+            self.assertEqual(idx["xiaozhi_wake"]["keywords"][0]["text"], "Hey Nova")
+
 
 if __name__ == "__main__":
     unittest.main()

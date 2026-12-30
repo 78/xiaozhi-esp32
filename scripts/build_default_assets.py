@@ -352,7 +352,8 @@ def parse_text_font_meta(text_font, font_bundle_id):
 
 
 def generate_index_json(assets_dir, srmodels, text_font, emoji_collection, extra_files=None,
-                        multinet_model_info=None, font_bundle_id=None):
+                        multinet_model_info=None, font_bundle_id=None,
+                        xiaozhi_wake_info=None):
     """Generate index.json file"""
     index_data = {
         "version": 1
@@ -375,6 +376,9 @@ def generate_index_json(assets_dir, srmodels, text_font, emoji_collection, extra
     
     if multinet_model_info:
         index_data["multinet_model"] = multinet_model_info
+
+    if xiaozhi_wake_info:
+        index_data["xiaozhi_wake"] = xiaozhi_wake_info
     
     # Write index.json
     index_path = os.path.join(assets_dir, "index.json")
@@ -463,7 +467,8 @@ def pack_assets_entries(files, name_length=32):
 
 def configure_assets_models(base_assets, output, wakenet_models, multinet_models,
                             idf_target=None, multinet_model_info=None,
-                            name_length=32, max_size=None):
+                            name_length=32, max_size=None,
+                            xiaozhi_wake_model=None, xiaozhi_wake_defaults=None):
     """Replace prebuilt speech models while preserving custom/Emote UI data."""
     files = read_assets_entries(base_assets, name_length)
     if "index.json" not in files:
@@ -478,18 +483,28 @@ def configure_assets_models(base_assets, output, wakenet_models, multinet_models
         files.pop(previous_models, None)
     files.pop("srmodels.bin", None)
     index.pop("multinet_model", None)
+    previous_xz = index.pop("xiaozhi_wake", None)
+    if isinstance(previous_xz, dict) and isinstance(previous_xz.get("model"), str):
+        files.pop(previous_xz["model"], None)
+    files.pop("xiaozhi_wake.xzwk", None)
 
     destination = Path(output)
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="configured-models-", dir=destination.parent) as directory:
-        if wakenet_models or multinet_models:
+        if xiaozhi_wake_model:
+            files["xiaozhi_wake.xzwk"] = (Path(xiaozhi_wake_model).read_bytes(), 0, 0)
+            xz_entry = {"model": "xiaozhi_wake.xzwk"}
+            if xiaozhi_wake_defaults:
+                xz_entry.update(xiaozhi_wake_defaults)
+            index["xiaozhi_wake"] = xz_entry
+        elif wakenet_models or multinet_models:
             model_file = process_sr_models(wakenet_models, multinet_models, directory,
                                            directory, idf_target=idf_target)
             if not model_file:
                 raise ValueError("Failed to pack the selected speech models")
             files[model_file] = ((Path(directory) / model_file).read_bytes(), 0, 0)
             index["srmodels"] = model_file
-        if multinet_model_info:
+        if multinet_model_info and not xiaozhi_wake_model:
             index["multinet_model"] = multinet_model_info
         files["index.json"] = (json.dumps(index, ensure_ascii=False).encode("utf-8"), 0, 0)
         packed = pack_assets_entries(files, name_length)
@@ -678,6 +693,35 @@ def read_multinet_from_sdkconfig(sdkconfig_path):
     return models
 
 
+def default_xiaozhi_wake_defaults_from_sdkconfig(sdkconfig_path):
+    """Return language-matched fallback defaults for XiaozhiWake when none are supplied."""
+    is_chinese = False
+    if sdkconfig_path and os.path.exists(sdkconfig_path):
+        with io.open(sdkconfig_path, "r", encoding="utf-8") as f:
+            for line in f:
+                stripped = line.strip()
+                if stripped in ("CONFIG_LANGUAGE_ZH_CN=y", "CONFIG_LANGUAGE_ZH_TW=y"):
+                    is_chinese = True
+                    break
+    if is_chinese:
+        return {
+            "language_mode": "auto",
+            "sensitivity_offset": 0,
+            "enable_fuzzy": True,
+            "keywords": [
+                {"text": "你好小智", "tokens": [216, 115, 345, 387]},
+            ],
+        }
+    return {
+        "language_mode": "auto",
+        "sensitivity_offset": 0,
+        "enable_fuzzy": True,
+        "keywords": [
+            {"text": "Hey Nova", "tokens": [421, 418, 428, 430, 440, 408]},
+        ],
+    }
+
+
 def read_wake_word_type_from_sdkconfig(sdkconfig_path):
     """
     Read wake word type configuration from sdkconfig
@@ -689,6 +733,7 @@ def read_wake_word_type_from_sdkconfig(sdkconfig_path):
             'use_esp_wake_word': False,
             'use_afe_wake_word': False,
             'use_custom_wake_word': False,
+            'use_xiaozhi_wake': False,
             'wake_word_disabled': True
         }
         
@@ -696,6 +741,7 @@ def read_wake_word_type_from_sdkconfig(sdkconfig_path):
         'use_esp_wake_word': False,
         'use_afe_wake_word': False,
         'use_custom_wake_word': False,
+        'use_xiaozhi_wake': False,
         'wake_word_disabled': False
     }
     
@@ -712,6 +758,8 @@ def read_wake_word_type_from_sdkconfig(sdkconfig_path):
                 config_values['use_afe_wake_word'] = True
             elif 'CONFIG_USE_CUSTOM_WAKE_WORD=y' in line:
                 config_values['use_custom_wake_word'] = True
+            elif 'CONFIG_USE_XIAOZHI_WAKE=y' in line:
+                config_values['use_xiaozhi_wake'] = True
             elif 'CONFIG_WAKE_WORD_DISABLED=y' in line:
                 config_values['wake_word_disabled'] = True
     
@@ -900,7 +948,7 @@ def get_emoji_collection_path(default_emoji_collection, noto_fonts_path, project
 def build_assets_integrated(wakenet_model_paths, multinet_model_paths, text_font_path,
                             emoji_collection_path, extra_files_path, output_path,
                             multinet_model_info=None, font_bundle_id=None, max_size=None,
-                            idf_target=None):
+                            idf_target=None, xiaozhi_wake_model=None, xiaozhi_wake_defaults=None):
     """
     Build assets using integrated functions (no external dependencies)
     """
@@ -918,17 +966,26 @@ def build_assets_integrated(wakenet_model_paths, multinet_model_paths, text_font
         print("Starting to build assets...")
         
         # Process each component
-        srmodels = process_sr_models(
-            wakenet_model_paths, multinet_model_paths, temp_build_dir, assets_dir,
-            idf_target=idf_target,
-        ) if (wakenet_model_paths or multinet_model_paths) else None
+        xiaozhi_wake_info = None
+        srmodels = None
+        if xiaozhi_wake_model:
+            copy_file(xiaozhi_wake_model, os.path.join(assets_dir, "xiaozhi_wake.xzwk"))
+            xiaozhi_wake_info = {"model": "xiaozhi_wake.xzwk"}
+            if xiaozhi_wake_defaults:
+                xiaozhi_wake_info.update(xiaozhi_wake_defaults)
+        elif wakenet_model_paths or multinet_model_paths:
+            srmodels = process_sr_models(
+                wakenet_model_paths, multinet_model_paths, temp_build_dir, assets_dir,
+                idf_target=idf_target,
+            )
         text_font = process_text_font(text_font_path, assets_dir) if text_font_path else None
         emoji_collection = process_emoji_collection(emoji_collection_path, assets_dir) if emoji_collection_path else None
         extra_files = process_extra_files(extra_files_path, assets_dir) if extra_files_path else None
         
         # Generate index.json
         generate_index_json(assets_dir, srmodels, text_font, emoji_collection, extra_files,
-                            multinet_model_info, font_bundle_id)
+                            multinet_model_info if not xiaozhi_wake_info else None,
+                            font_bundle_id, xiaozhi_wake_info=xiaozhi_wake_info)
         
         # Generate config.json for packing
         config_path = generate_config_json(temp_build_dir, assets_dir)
@@ -1001,7 +1058,12 @@ def build_assets_bundlefs(wakenet_model_paths, multinet_model_paths, text_font_p
         if xiaozhi_wake_model:
             with open(xiaozhi_wake_model, 'rb') as f:
                 model_bytes = f.read()
-            wake_meta = {"engine": "xiaozhi_wake"}
+            model_stem = Path(xiaozhi_wake_model).stem
+            wake_meta = {"engine": "xiaozhi_wake", "model": model_stem}
+            if "tiny" in model_stem:
+                wake_meta["variant"] = "tiny"
+            elif "small" in model_stem:
+                wake_meta["variant"] = "small"
             if xiaozhi_wake_defaults:
                 wake_meta["defaults"] = xiaozhi_wake_defaults
             bundles["wake"] = bundlefs_packer.pack_bundle(
@@ -1205,12 +1267,23 @@ def main():
         print(f"  wake word language: {language}")
         print(f"  wake word threshold: {custom_wake_word_config['threshold']}")
 
+    xz_defaults = None
+    if args.xiaozhi_wake_defaults:
+        if args.xiaozhi_wake_defaults.startswith('@'):
+            with open(args.xiaozhi_wake_defaults[1:], 'r', encoding='utf-8') as f:
+                xz_defaults = json.load(f)
+        else:
+            xz_defaults = json.loads(args.xiaozhi_wake_defaults)
+    elif args.xiaozhi_wake_model:
+        xz_defaults = default_xiaozhi_wake_defaults_from_sdkconfig(args.sdkconfig)
+
     if args.base_assets:
         try:
             configure_assets_models(
                 args.base_assets, args.output, wakenet_model_paths, multinet_model_paths,
                 idf_target=idf_target, multinet_model_info=multinet_model_info,
                 name_length=args.name_length, max_size=args.max_size,
+                xiaozhi_wake_model=args.xiaozhi_wake_model, xiaozhi_wake_defaults=xz_defaults,
             )
         except (ValueError, OSError) as error:
             parser.error(str(error))
@@ -1240,13 +1313,6 @@ def main():
     
     # Build the assets
     if args.format == 'bundlefs':
-        xz_defaults = None
-        if args.xiaozhi_wake_defaults:
-            if args.xiaozhi_wake_defaults.startswith('@'):
-                with open(args.xiaozhi_wake_defaults[1:], 'r', encoding='utf-8') as f:
-                    xz_defaults = json.load(f)
-            else:
-                xz_defaults = json.loads(args.xiaozhi_wake_defaults)
         success = build_assets_bundlefs(
             wakenet_model_paths, multinet_model_paths, text_font_path, emoji_collection_path,
             extra_files_path, args.output, partition_size=args.max_size,
@@ -1257,7 +1323,8 @@ def main():
         success = build_assets_integrated(
             wakenet_model_paths, multinet_model_paths, text_font_path, emoji_collection_path,
             extra_files_path, args.output, multinet_model_info, font_bundle_id, args.max_size,
-            idf_target=idf_target)
+            idf_target=idf_target,
+            xiaozhi_wake_model=args.xiaozhi_wake_model, xiaozhi_wake_defaults=xz_defaults)
     
     if not success:
         sys.exit(1)

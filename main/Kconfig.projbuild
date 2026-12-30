@@ -1030,6 +1030,33 @@ choice WAKE_WORD_TYPE
         help
             Requires ESP32-S3, ESP32-P4, or ESP32-S31 and PSRAM
 
+    config USE_XIAOZHI_WAKE
+        bool "XiaozhiWake model (Customizable Wake Word)"
+        depends on IDF_TARGET_ESP32C3 || IDF_TARGET_ESP32C5 || IDF_TARGET_ESP32C6 || (IDF_TARGET_ESP32 && SPIRAM) || ((IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32P4 || IDF_TARGET_ESP32S31) && SPIRAM)
+        help
+            Zero-shot bilingual wake-word engine (78/xiaozhi-wake). Supports customizable
+            Chinese and English wake phrases via assets or NVS.
+
+endchoice
+
+choice XIAOZHI_WAKE_MODEL
+    prompt "XiaozhiWake Model Size"
+    depends on USE_XIAOZHI_WAKE
+    default XIAOZHI_WAKE_MODEL_SMALL if (IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32P4 || IDF_TARGET_ESP32S31) && SPIRAM
+    default XIAOZHI_WAKE_MODEL_TINY
+    help
+        Choose which pretrained XiaozhiWake .xzwk model to package into default assets.
+
+    config XIAOZHI_WAKE_MODEL_TINY
+        bool "Tiny (164 KB, all targets)"
+        help
+            Lightweight model suitable for all supported targets including no-PSRAM chips (ESP32-C3/C5/C6).
+
+    config XIAOZHI_WAKE_MODEL_SMALL
+        bool "Small (510 KB, higher accuracy, requires PSRAM)"
+        depends on (IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32P4 || IDF_TARGET_ESP32S31) && SPIRAM
+        help
+            Higher-accuracy model for PSRAM targets (ESP32-S3, ESP32-P4, ESP32-S31).
 endchoice
 
 config CUSTOM_WAKE_WORD
@@ -1076,14 +1103,14 @@ config CUSTOM_WAKE_WORD_THRESHOLD
 config SEND_WAKE_WORD_DATA
     bool "Send Wake Word Data"
     default y
-    depends on USE_AFE_WAKE_WORD || USE_CUSTOM_WAKE_WORD
+    depends on USE_AFE_WAKE_WORD || USE_CUSTOM_WAKE_WORD || (USE_XIAOZHI_WAKE && (IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32P4 || IDF_TARGET_ESP32S31) && SPIRAM)
     help
         Send wake word data to the server as the first message of the conversation and wait for response
 
 config WAKE_WORD_DETECTION_IN_LISTENING
     bool "Enable Wake Word Detection in Listening Mode"
     default n
-    depends on USE_AFE_WAKE_WORD || USE_CUSTOM_WAKE_WORD
+    depends on USE_AFE_WAKE_WORD || USE_CUSTOM_WAKE_WORD || (USE_XIAOZHI_WAKE && (IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32P4 || IDF_TARGET_ESP32S31) && SPIRAM)
     help
         Enable wake word detection while in listening mode.
         When enabled, the device can detect wake word during listening,

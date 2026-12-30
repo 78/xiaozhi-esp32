@@ -35,6 +35,20 @@ _WAKE_WORD_TARGETS = (
     "esp32s31",
 )
 _WAKE_WORD_MODEL_PATTERN = re.compile(r"^wn(?:9[sl]?|10)_[a-z0-9_]+$")
+_XIAOZHI_WAKE_MODELS: dict[str, dict[str, object]] = {
+    "xzwake_small": {
+        "model": "xzwake_small",
+        "phrase": "XiaozhiWake (Small)",
+        "targets": ["esp32s3", "esp32p4", "esp32s31"],
+        "symbol": "CONFIG_XIAOZHI_WAKE_MODEL_SMALL",
+    },
+    "xzwake_tiny": {
+        "model": "xzwake_tiny",
+        "phrase": "XiaozhiWake (Tiny)",
+        "targets": list(_WAKE_WORD_TARGETS),
+        "symbol": "CONFIG_XIAOZHI_WAKE_MODEL_TINY",
+    },
+}
 _ESP_SR_KCONFIG = Path(
     "managed_components/espressif__esp-sr/Kconfig.projbuild"
 )
@@ -278,6 +292,21 @@ def _collect_wake_words(
     return wake_words
 
 
+def _collect_all_wake_words(
+    kconfig_path: Path = _ESP_SR_KCONFIG,
+) -> list[dict[str, object]]:
+    """Return built-in XiaozhiWake models followed by ESP-SR WakeNet models."""
+    xiaozhi_models: list[dict[str, object]] = [
+        {
+            "model": item["model"],
+            "phrase": item["phrase"],
+            "targets": list(item["targets"]),
+        }
+        for item in _XIAOZHI_WAKE_MODELS.values()
+    ]
+    return xiaozhi_models + _collect_wake_words(kconfig_path)
+
+
 def _print_wake_word_list(wake_words: list[dict[str, object]]) -> None:
     """Print a human-readable table of available wake-word models."""
     model_width = max(
@@ -347,6 +376,7 @@ def _wake_word_sdkconfig_options(
         "CONFIG_USE_ESP_WAKE_WORD=n",
         "CONFIG_USE_AFE_WAKE_WORD=n",
         "CONFIG_USE_CUSTOM_WAKE_WORD=n",
+        "CONFIG_USE_XIAOZHI_WAKE=n",
     ]
 
     if normalized == "disabled":
@@ -355,11 +385,23 @@ def _wake_word_sdkconfig_options(
 
     if target not in _ESP_WAKE_WORD_TARGETS | _AFE_WAKE_WORD_TARGETS:
         raise ValueError(f"Wake-word selection is not supported for target {target}")
+
+    if normalized in _XIAOZHI_WAKE_MODELS:
+        spec = _XIAOZHI_WAKE_MODELS[normalized]
+        if target not in spec["targets"]:
+            raise ValueError(
+                f"Target {target} does not support {normalized!r}; "
+                "use 'xzwake_tiny' for no-PSRAM targets"
+            )
+        model_symbol = str(spec["symbol"])
+        options.extend(("CONFIG_USE_XIAOZHI_WAKE=y", f"{model_symbol}=y"))
+        return normalized, options, ["CONFIG_USE_XIAOZHI_WAKE", model_symbol]
+
     if not _WAKE_WORD_MODEL_PATTERN.fullmatch(normalized):
         raise ValueError(
             f"Invalid wake word {wake_word!r}. Use 'disabled', "
-            "'nihaoxiaozhi', 'hiesp', or an ESP-SR model name such as "
-            "'wn9_jarvis_tts'."
+            "'nihaoxiaozhi', 'hiesp', 'xzwake_tiny', 'xzwake_small', or an "
+            "ESP-SR model name such as 'wn9_jarvis_tts'."
         )
     if target in _LITE_WAKE_WORD_TARGETS and not normalized.startswith("wn9s_"):
         raise ValueError(
@@ -414,6 +456,8 @@ def _wake_word_display_option(
     """
     if display_name:
         return _kconfig_string_option("CONFIG_WAKE_WORD_DISPLAY_NAME", display_name)
+    if model in _XIAOZHI_WAKE_MODELS:
+        return None
     if not kconfig_path.exists():
         return None
     for item in _collect_wake_words(kconfig_path):
@@ -2006,7 +2050,7 @@ def main(argv: Optional[list[str]] = None) -> None:
                 "list options"
             )
         try:
-            wake_words = _collect_wake_words()
+            wake_words = _collect_all_wake_words()
         except RuntimeError as error:
             print(f"[ERROR] {error}", file=sys.stderr)
             sys.exit(1)
