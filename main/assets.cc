@@ -543,6 +543,11 @@ bool Assets::Download(std::string url,
                       std::function<void(int progress, size_t speed)> progress_callback) {
     ESP_LOGI(TAG, "Downloading new version of assets from %s", url.c_str());
 
+    if (partition_ == nullptr && !FindPartition(this)) {
+        ESP_LOGE(TAG, "No assets partition found");
+        return false;
+    }
+
     auto network = Board::GetInstance().GetNetwork();
     auto http = network->CreateHttp(0);
 

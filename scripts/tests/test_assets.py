@@ -59,10 +59,12 @@ class AssetsTest(unittest.TestCase):
                 #include <string>
                 #include <vector>
                 inline std::vector<uint8_t> partition_data;
+                inline bool partition_exists = true;
                 inline bool lvgl_ready = false, gui_available = false, monochrome = false;
                 inline int model_loads = 0, model_sets = 0, font_creations = 0;
                 inline int image_creations = 0, ui_calls = 0, theme_refreshes = 0;
                 inline int subtitle_updates = 0, lvgl_initializations = 0;
+                inline int network_calls = 0;
             ''',
             "platform.h": r'''
                 #pragma once
@@ -107,7 +109,7 @@ class AssetsTest(unittest.TestCase):
                 inline const char* esp_err_to_name(int) { return "host error"; }
                 inline const esp_partition_t* esp_partition_find_first(int, int, const char*) {
                     static esp_partition_t partition;
-                    return &partition;
+                    return partition_exists ? &partition : nullptr;
                 }
                 inline int esp_partition_read(const esp_partition_t*, size_t offset,
                                                void* data, size_t size) {
@@ -227,7 +229,7 @@ class AssetsTest(unittest.TestCase):
                     Display* display = nullptr;
                     static Board& GetInstance() { static Board board; return board; }
                     Display* GetDisplay() { return display; }
-                    Network* GetNetwork() { std::abort(); }
+                    Network* GetNetwork() { ++network_calls; std::abort(); }
                 };
             ''',
         }
@@ -288,6 +290,15 @@ class AssetsTest(unittest.TestCase):
             int main(int argc, char** argv) {
                 assert(argc == 3);
                 std::string mode = argv[1];
+                if (mode == "download-no-partition") {
+                    partition_exists = false;
+                    auto& assets = Assets::GetInstance();
+                    assert(!assets.partition_valid());
+                    bool downloaded = assets.Download("http://example.com/assets.bin", nullptr);
+                    std::cout << "{\"downloaded\":" << downloaded
+                              << ",\"network_calls\":" << network_calls << "}\n";
+                    return 0;
+                }
                 lvgl_ready = mode == "headless-initialized" || mode == "oled" ||
                              mode == "lcd" || mode == "lcd-no-refresh";
                 gui_available = mode == "gui-uninitialized" || mode == "oled" ||
@@ -360,9 +371,15 @@ class AssetsTest(unittest.TestCase):
         fixture.write_bytes(struct.pack("<III", len(files), sum(payload) & 0xFFFF, len(payload))
                             + payload)
         result = subprocess.run([str(self.executable), mode, str(fixture)],
-                                capture_output=True, text=True)
+                                capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
+
+    def test_download_returns_false_without_assets_partition(self):
+        result = subprocess.run([str(self.executable), "download-no-partition", "unused"],
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"downloaded": 0, "network_calls": 0})
 
     def test_unavailable_ui_preserves_speech_without_rendering_or_glyph_push(self):
         for mode in ("null", "headless", "headless-initialized", "gui-uninitialized"):
@@ -400,7 +417,7 @@ class AssetsTest(unittest.TestCase):
             struct.pack("<III", file_count, sum(payload) & 0xFFFF, len(payload)) + payload
         )
         result = subprocess.run([str(self.executable), mode, str(fixture)],
-                                capture_output=True, text=True)
+                                capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
