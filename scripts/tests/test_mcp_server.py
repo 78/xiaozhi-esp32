@@ -254,6 +254,11 @@ class McpServerTest(unittest.TestCase):
                         [](const PropertyList& args) -> ToolResult {
                             return args["value"].value<int>();
                         });
+                    server.AddTool("test.bool", "Echo boolean",
+                        PropertyList({Property("enabled", kPropertyTypeBoolean)}),
+                        [](const PropertyList& args) -> ToolResult {
+                            return args["enabled"].value<bool>() ? "true" : "false";
+                        });
                     server.AddTool("test.number", "Return number",
                         PropertyList({Property("value", kPropertyTypeNumber, 0.5, -1.0, 1.0)}),
                         [](const PropertyList& args) -> ToolResult {
@@ -341,6 +346,19 @@ class McpServerTest(unittest.TestCase):
                         if (McpTools::SaveFirecrawlApiKey(
                                 request == ":set-firecrawl-key" ? "fc-host-test" : "") != ESP_OK)
                             std::abort();
+                    } else if (request == ":cjson-bool-true" || request == ":cjson-bool-false") {
+                        cJSON* root = cJSON_CreateObject();
+                        cJSON_AddStringToObject(root, "jsonrpc", "2.0");
+                        cJSON_AddNumberToObject(root, "id",
+                                                request == ":cjson-bool-true" ? 101 : 102);
+                        cJSON_AddStringToObject(root, "method", "tools/call");
+                        cJSON* params = cJSON_AddObjectToObject(root, "params");
+                        cJSON_AddStringToObject(params, "name", "test.bool");
+                        cJSON* arguments = cJSON_AddObjectToObject(params, "arguments");
+                        cJSON_AddBoolToObject(arguments, "enabled",
+                                              request == ":cjson-bool-true");
+                        server.ParseMessage(root, sender);
+                        cJSON_Delete(root);
                     } else {
                         server.ParseMessage(request, sender);
                     }
@@ -716,6 +734,11 @@ class McpServerTest(unittest.TestCase):
     def test_number_property_api(self):
         result, = self.responses([], mode="property-api", expected_count=1)
         self.assertEqual(result, {"property_api": "ok"})
+
+    def test_cjson_constructed_bool_arguments(self):
+        true_resp, false_resp = self.responses([":cjson-bool-true", ":cjson-bool-false"])
+        self.assertEqual(true_resp["result"]["content"], [{"type": "text", "text": "true"}])
+        self.assertEqual(false_resp["result"]["content"], [{"type": "text", "text": "false"}])
 
     def test_modern_image_uses_standard_content_shape(self):
         legacy, modern = self.responses([self.call(1, "test.image", {}),

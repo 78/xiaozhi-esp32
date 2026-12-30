@@ -42,6 +42,7 @@ set(SOURCES "audio/audio_codec.cc"
             "settings.cc"
             "device_state_machine.cc"
             "assets.cc"
+            "assets_bundlefs.cc"
             "main.cc"
             )
 
@@ -58,6 +59,7 @@ list(APPEND SOURCES
     "boards/common/axp2101.cc"
     "boards/common/backlight.cc"
     "boards/common/button.cc"
+    "boards/common/deep_sleep_power.cc"
     "boards/common/i2c_device.cc"
     "boards/common/knob.cc"
     "boards/common/power_save_timer.cc"
@@ -214,6 +216,11 @@ elseif(CONFIG_BOARD_TYPE_MAGICLICK_S3_2P5)
     set(BOARD_DIR "magiclick/2p5")
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_16_4)
     set(BUILTIN_ICON_FONT font_material_symbols_16_4)
+    set(DEFAULT_EMOJI_COLLECTION noto-color-emoji_64)
+elseif(CONFIG_BOARD_TYPE_OSTB_2ST_WIFI_DOUBLE_MIC_EN)
+    set(BOARD_DIR "ostb-2st-wifi-double-mic-en")
+    set(BUILTIN_TEXT_FONT font_noto_sans_basic_20_4)
+    set(BUILTIN_ICON_FONT font_material_symbols_20_4)
     set(DEFAULT_EMOJI_COLLECTION noto-color-emoji_64)
 elseif(CONFIG_BOARD_TYPE_MAGICLICK_C3)
     set(BOARD_DIR "magiclick/c3")
@@ -515,6 +522,16 @@ elseif(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_ePaper_3_97)
     set(BUILTIN_ICON_FONT font_material_symbols_30_4)
 elseif(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_RLCD_4_2)
     set(BOARD_DIR "waveshare/esp32-s3-rlcd-4.2")
+    set(BUILTIN_TEXT_FONT font_noto_sans_basic_30_4)
+    set(BUILTIN_ICON_FONT font_material_symbols_30_4)
+elseif(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_RLCD_4_2B)
+    set(BOARD_DIR "waveshare/esp32-s3-touch-rlcd-4.2b")
+    set(BUILTIN_TEXT_FONT font_noto_sans_basic_30_4)
+    set(BUILTIN_ICON_FONT font_material_symbols_30_4)
+    # Both RLCD models use the same ST7305 display implementation.
+    list(APPEND SOURCES "boards/waveshare/esp32-s3-rlcd-4.2/custom_lcd_display.cc")
+elseif(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_RLCD_4_2C)
+    set(BOARD_DIR "waveshare/esp32-s3-touch-rlcd-4.2c")
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_30_4)
     set(BUILTIN_ICON_FONT font_material_symbols_30_4)
 elseif(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_LCD_3_49)
@@ -953,7 +970,12 @@ elseif(CONFIG_BOARD_TYPE_AI_VOX3)
     set(BUILTIN_ICON_FONT font_material_symbols_20_4)
     set(DEFAULT_EMOJI_COLLECTION noto-color-emoji_64)
 elseif(CONFIG_BOARD_TYPE_WK_ESP32S3_DEV)
-    set(BOARD_DIR "wk-esp32s3-dev")
+    set(BOARD_DIR "wksmart/wk-esp32s3-dev")
+    set(BUILTIN_TEXT_FONT font_noto_sans_basic_20_4)
+    set(BUILTIN_ICON_FONT font_material_symbols_20_4)
+    set(DEFAULT_EMOJI_COLLECTION noto-color-emoji_64)
+elseif(CONFIG_BOARD_TYPE_WK_QUADRUPED_ROBOT)
+    set(BOARD_DIR "wksmart/wk-quadruped-robot")
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_20_4)
     set(BUILTIN_ICON_FONT font_material_symbols_20_4)
     set(DEFAULT_EMOJI_COLLECTION noto-color-emoji_64)
@@ -1012,12 +1034,13 @@ list(APPEND SOURCES ${BOARD_SOURCES})
 # Select one audio engine for each chip family
 if(CONFIG_IDF_TARGET_ESP32S3 OR CONFIG_IDF_TARGET_ESP32P4 OR CONFIG_IDF_TARGET_ESP32S31)
     list(APPEND SOURCES "audio/engines/afe_audio_engine.cc")
-    list(APPEND SOURCES "audio/wake_words/custom_wake_word.cc")
+    list(APPEND SOURCES "audio/wake_words/esp_multinet.cc")
     list(APPEND SOURCES "audio/wake_words/wake_word_audio_cache.cc")
 else()
     list(APPEND SOURCES "audio/engines/lite_audio_engine.cc")
-    list(APPEND SOURCES "audio/wake_words/esp_wake_word.cc")
+    list(APPEND SOURCES "audio/wake_words/esp_wakenet.cc")
 endif()
+list(APPEND SOURCES "audio/wake_words/xiaozhi_wake.cc")
 
 # Optional offline transcript of the user's speech (Oído, managed component lokutor/oido)
 if(CONFIG_USE_OIDO_LOCAL_TRANSCRIPT)
@@ -1249,6 +1272,8 @@ idf_component_register(SRCS ${SOURCES}
                         bt
                         fatfs
                         xiaozhi-fonts
+                        xiaozhi-wake
+                        bundlefs
                         ${MAIN_PRIV_REQUIRES_EXTRA}
                     )
 
@@ -1467,6 +1492,19 @@ function(build_default_assets_bin)
     partition_table_get_partition_info(assets_partition_size "--partition-name assets" "size")
     if(assets_partition_size)
         list(APPEND BUILD_ARGS "--max_size" "${assets_partition_size}")
+        # Default to BundleFS v3 on >= 2 MB non-emote assets partitions so fresh
+        # 2.8+ full-image flashes ship with modular wake/font/emoji slots ready.
+        # Tight 1 MB 4MB-flash maps (e.g. guition/jc4827w543, esp-hi) stay on
+        # legacy assets.bin where 64 KiB block rounding would exceed 15 blocks.
+        if(NOT CONFIG_USE_EMOTE_MESSAGE_STYLE)
+            math(EXPR ASSETS_PARTITION_BYTES "${assets_partition_size}")
+            if(ASSETS_PARTITION_BYTES GREATER_EQUAL 2097152)
+                list(APPEND BUILD_ARGS "--format" "bundlefs")
+                list(APPEND DEFAULT_ASSETS_DEPENDENCIES
+                    "${PROJECT_DIR}/scripts/bundlefs_packer.py"
+                )
+            endif()
+        endif()
     endif()
 
     # Create custom command to build assets

@@ -11,17 +11,19 @@ engine.
 
 | Target | Engine | Wake word | Uplink processing |
 | --- | --- | --- | --- |
-| ESP32-S3 / ESP32-P4 / ESP32-S31 | `AfeAudioEngine` | WakeNet inside AFE, or MultiNet fed from AFE output | FD AEC + VAD when audio processing is enabled |
-| ESP32 / ESP32-C3 / ESP32-C5 / ESP32-C6 | `LiteAudioEngine` | Standalone WakeNet when configured | Raw mono PCM |
+| ESP32-S3 / ESP32-P4 / ESP32-S31 | `AfeAudioEngine` | `XiaozhiWake` (`xiaozhi-wake`), `EspMultiNet` fed from AFE output, or `EspWakeNet` inside AFE | FD AEC + VAD when audio processing is enabled |
+| ESP32 / ESP32-C3 / ESP32-C5 / ESP32-C6 | `LiteAudioEngine` | `XiaozhiWake` (`xiaozhi-wake`) or standalone `EspWakeNet` when configured | Raw mono PCM |
 
 `AfeAudioEngine` owns a single FD AFE instance. WakeNet and voice uplink share
-that instance, so enabling both no longer creates two AFE pipelines. For custom
-MultiNet wake words, AFE fetch output is passed to `CustomWakeWord`; MultiNet is
-not created on the smaller targets.
+that instance, so enabling both no longer creates two AFE pipelines. When the
+assets partition provides a `xiaozhi_wake` model, AFE fetch output is passed to
+`XiaozhiWake`. For ESP-SR MultiNet wake words, AFE fetch output is passed to
+`EspMultiNet`; MultiNet is not created on the smaller targets.
 
 `AudioService::GetWakeWords()` returns the phrases supported by the initialized
-engine, independently of the last detected phrase. WakeNet lists only active
-models; MultiNet lists the display text of commands with the `wake` action.
+engine, independently of the last detected phrase. `EspWakeNet` lists only active
+models; `EspMultiNet` lists the display text of commands with the `wake` action;
+`XiaozhiWake` lists enabled keywords for the active head mask.
 After successful startup, the first idle state enables wake-word detection and
 shows these phrases in an assistant chat message after idle UI cleanup. The
 message is removed after five seconds on OLED and LCD displays. The timeout only
@@ -34,10 +36,10 @@ The AFE configuration currently uses `FD_LOW_COST` AEC with
 disabled because the project does not ship an NSNet model.
 
 When wake-word audio upload is enabled, the most recent two seconds of PCM are
-stored in a single 64 KB PSRAM ring buffer. WakeNet and MultiNet share the same
-cache implementation, and the encoder reads it one Opus frame at a time. This
-avoids the previous per-chunk internal-SRAM allocations and temporary PCM
-concatenation buffer.
+stored in a single 64 KB PSRAM ring buffer. `EspWakeNet`, `EspMultiNet`, and
+`XiaozhiWake` share the same cache implementation, and the encoder reads it
+one Opus frame at a time. This avoids the previous per-chunk internal-SRAM
+allocations and temporary PCM concatenation buffer.
 
 ## Input data flow
 

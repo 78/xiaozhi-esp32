@@ -4,6 +4,7 @@
 #include "system_reset.h"
 #include "application.h"
 #include "button.h"
+#include "power_save_timer.h"
 #include "config.h"
 #include "mcp_server.h"
 #include "lamp_controller.h"
@@ -28,6 +29,7 @@ private:
     esp_lcd_panel_handle_t panel_ = nullptr;
     Display* display_ = nullptr;
     Button boot_button_;
+    PowerSaveTimer* power_save_timer_ = nullptr;
     Button touch_button_;
     Button volume_up_button_;
     Button volume_down_button_;
@@ -100,6 +102,32 @@ private:
         display_ = new OledDisplay(panel_io_, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
     }
 
+    void InitializePowerSaveTimer() {
+        // No board defaults: every timer stays off until the web config sets
+        // one, so existing users see no behavior change. The power-off stage
+        // can enter real deep sleep ("deep_sleep" in the web config), woken by
+        // the BOOT button only.
+        power_save_timer_ = new PowerSaveTimer(-1, -1, -1);
+        power_save_timer_->OnEnterSleepMode([this]() {
+            GetDisplay()->SetPowerSaveMode(true);
+        });
+        power_save_timer_->OnExitSleepMode([this]() {
+            // The shutdown step switched the panel off explicitly, so bring it
+            // back here: SetPowerSaveMode() only switches the panel when the
+            // web config enables ps_display_off.
+            esp_lcd_panel_disp_on_off(panel_, true);
+            GetDisplay()->SetPowerSaveMode(false);
+        });
+        power_save_timer_->OnShutdownRequest([this]() {
+            // Power the panel off explicitly before the deep sleep entry:
+            // SetPowerSaveMode() only switches the panel when the web config
+            // enables ps_display_off, and the sleep must not leave the OLED lit.
+            esp_lcd_panel_disp_on_off(panel_, false);
+        });
+        power_save_timer_->SetDeepSleepOnShutdown(BOOT_BUTTON_GPIO);
+        power_save_timer_->SetEnabled(true);
+    }
+
     void InitializeButtons() {
         boot_button_.OnClick([this]() {
             auto& app = Application::GetInstance();
@@ -117,6 +145,7 @@ private:
         });
 
         volume_up_button_.OnClick([this]() {
+            power_save_timer_->WakeUp();
             auto codec = GetAudioCodec();
             auto volume = codec->output_volume() + 10;
             if (volume > 100) {
@@ -127,11 +156,13 @@ private:
         });
 
         volume_up_button_.OnLongPress([this]() {
+            power_save_timer_->WakeUp();
             GetAudioCodec()->SetOutputVolume(100);
             GetDisplay()->ShowNotification(Lang::Strings::MAX_VOLUME);
         });
 
         volume_down_button_.OnClick([this]() {
+            power_save_timer_->WakeUp();
             auto codec = GetAudioCodec();
             auto volume = codec->output_volume() - 10;
             if (volume < 0) {
@@ -142,6 +173,7 @@ private:
         });
 
         volume_down_button_.OnLongPress([this]() {
+            power_save_timer_->WakeUp();
             GetAudioCodec()->SetOutputVolume(0);
             GetDisplay()->ShowNotification(Lang::Strings::MUTED);
         });
@@ -160,6 +192,7 @@ public:
         volume_down_button_(VOLUME_DOWN_BUTTON_GPIO) {
         InitializeDisplayI2c();
         InitializeSsd1306Display();
+        InitializePowerSaveTimer();
         InitializeButtons();
         InitializeTools();
     }
@@ -167,6 +200,15 @@ public:
     virtual Led* GetLed() override {
         static SingleLed led(BUILTIN_LED_GPIO);
         return &led;
+    }
+
+    virtual bool SupportsDeepSleepPowerOff() override { return true; }
+
+    virtual void SetPowerSaveLevel(PowerSaveLevel level) override {
+        if (level != PowerSaveLevel::LOW_POWER) {
+            power_save_timer_->WakeUp();
+        }
+        WifiBoard::SetPowerSaveLevel(level);
     }
 
     virtual AudioCodec* GetAudioCodec() override {

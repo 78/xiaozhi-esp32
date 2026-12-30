@@ -1955,6 +1955,7 @@ def main(argv: Optional[list[str]] = None) -> None:
             or args.name
             or args.language
             or args.wake_word
+            or args.wake_word_display_name is not None
             or args.build_options_json
             or args.zip
             or args.json
@@ -1974,6 +1975,7 @@ def main(argv: Optional[list[str]] = None) -> None:
             or args.name
             or args.language
             or args.wake_word
+            or args.wake_word_display_name is not None
             or args.build_options_json
             or args.zip
         ):
@@ -1995,6 +1997,7 @@ def main(argv: Optional[list[str]] = None) -> None:
             or args.name
             or args.language
             or args.wake_word
+            or args.wake_word_display_name is not None
             or args.build_options_json
             or args.zip
         ):
@@ -2023,6 +2026,7 @@ def main(argv: Optional[list[str]] = None) -> None:
             or args.name
             or args.language
             or args.wake_word
+            or args.wake_word_display_name is not None
             or args.build_options_json
         ):
             parser.error(

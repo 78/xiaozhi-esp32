@@ -3,18 +3,17 @@
 #include "button.h"
 #include "codecs/es8311_audio_codec.h"
 #include "config.h"
+#include "deep_sleep_power.h"
 #include "display/lcd_display.h"
 #include "led/single_led.h"
 #include "system_reset.h"
 #include "wifi_board.h"
 
 #include <driver/i2c_master.h>
-#include <driver/rtc_io.h>
 #include <driver/spi_common.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_vendor.h>
 #include <esp_log.h>
-#include <esp_sleep.h>
 #include <wifi_manager.h>
 #include "power_manager.h"
 #include "power_save_timer.h"
@@ -52,25 +51,26 @@ private:
             GetBacklight()->SetBrightness(1);
         });
         power_save_timer_->OnExitSleepMode([this]() {
+            // The shutdown stage switched the panel off unconditionally, so
+            // bring it back here: SetPowerSaveMode() only switches the panel
+            // when the web config enables ps_display_off.
+            esp_lcd_panel_disp_on_off(panel, true);
             GetDisplay()->SetPowerSaveMode(false);
             GetBacklight()->RestoreBrightness();
         });
         power_save_timer_->OnShutdownRequest([this]() {
             ESP_LOGI(TAG, "Shutting down");
             esp_lcd_panel_disp_on_off(panel, false);  // 关闭显示
-            // The BOOT button (GPIO0, active low) is the only wake-capable
-            // control: without a wake source the device could only come back
-            // on a power cycle.
-            rtc_gpio_pullup_en(BOOT_BUTTON_GPIO);
-            rtc_gpio_pulldown_dis(BOOT_BUTTON_GPIO);
-            esp_err_t err =
-                esp_sleep_enable_ext1_wakeup(1ULL << BOOT_BUTTON_GPIO, ESP_EXT1_WAKEUP_ANY_LOW);
-            if (err != ESP_OK) {
-                ESP_LOGE(TAG, "GPIO wakeup failed (%s), not sleeping", esp_err_to_name(err));
-                esp_lcd_panel_disp_on_off(panel, true);
+            // Power off is real deep sleep woken by the BOOT button (GPIO0,
+            // active low) only; the shared helper keeps the #2511 behavior and
+            // refuses to sleep when the wake source cannot be armed. The web
+            // config "deep_sleep" toggle can leave power off as display-off.
+            if (!IsDeepSleepPowerOffEnabled()) {
                 return;
             }
-            esp_deep_sleep_start();
+            if (!TryPowerOffDeepSleep(BOOT_BUTTON_GPIO)) {
+                esp_lcd_panel_disp_on_off(panel, true);
+            }
         });
         power_save_timer_->SetEnabled(true);
     }
@@ -230,6 +230,8 @@ public:
         level = power_manager_->GetBatteryLevel();
         return true;
     }
+
+    virtual bool SupportsDeepSleepPowerOff() override { return true; }
 
     virtual void SetPowerSaveLevel(PowerSaveLevel level) override {
         if (level != PowerSaveLevel::LOW_POWER) {

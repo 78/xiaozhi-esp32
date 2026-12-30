@@ -28,6 +28,11 @@
 AudioService::AudioService() { event_group_ = xEventGroupCreate(); }
 
 AudioService::~AudioService() {
+    if (audio_power_timer_ != nullptr) {
+        esp_timer_stop(audio_power_timer_);
+        esp_timer_delete(audio_power_timer_);
+        audio_power_timer_ = nullptr;
+    }
     if (event_group_ != nullptr) {
         vEventGroupDelete(event_group_);
     }
@@ -108,6 +113,11 @@ void AudioService::Initialize(AudioCodec* codec) {
         xEventGroupClearBits(event_group_, AS_EVENT_WAKE_WORD_RUNNING);
         if (callbacks_.on_wake_word_detected) {
             callbacks_.on_wake_word_detected(wake_word);
+        }
+    });
+    audio_engine_->OnVoiceCommandDetected([this](const std::string& name) {
+        if (callbacks_.on_voice_command_detected) {
+            callbacks_.on_voice_command_detected(name);
         }
     });
 
@@ -417,9 +427,11 @@ void AudioService::OpusCodecTask() {
             task.playback_id = packet->playback_id;
             task.media_position_ms = packet->media_position_ms;
 
-            SetDecodeSampleRate(packet->sample_rate, packet->frame_duration);
             bool decoded = false;
-            if (opus_decoder_ != nullptr) {
+            if (!SetDecodeSampleRate(packet->sample_rate, packet->frame_duration)) {
+                ESP_LOGE(TAG, "Audio decoder is not ready for sample_rate=%d frame_duration=%d",
+                         packet->sample_rate, packet->frame_duration);
+            } else if (opus_decoder_ != nullptr) {
                 task.pcm.resize(decoder_frame_size_);
                 esp_audio_dec_in_raw_t raw = {
                     .buffer = (uint8_t*)(packet->payload.data()),
@@ -438,6 +450,7 @@ void AudioService::OpusCodecTask() {
                 decoder_lock.unlock();
                 if (ret == ESP_AUDIO_ERR_OK) {
                     task.pcm.resize(out_frame.decoded_size / sizeof(int16_t));
+                    // output_resampler_ is owned exclusively by OpusCodecTask().
                     if (decoder_sample_rate_ != codec_->output_sample_rate() &&
                         output_resampler_ != nullptr) {
                         uint32_t target_size = 0;
@@ -517,7 +530,13 @@ void AudioService::OpusCodecTask() {
                         bool testing_queue_full = false;
                         {
                             std::lock_guard<std::mutex> lock2(audio_queue_mutex_);
-                            testing_queue_full = !audio_testing_queue_.push_back(std::move(packet));
+                            /* A frame still being encoded when testing stops must not land
+                             * in the queue after EnableAudioTesting(false) has swapped it
+                             * out, or it would replay at the head of the next session. */
+                            if (xEventGroupGetBits(event_group_) & AS_EVENT_AUDIO_TESTING_RUNNING) {
+                                testing_queue_full =
+                                    !audio_testing_queue_.push_back(std::move(packet));
+                            }
                         }
                         if (testing_queue_full && callbacks_.on_audio_testing_queue_full) {
                             callbacks_.on_audio_testing_queue_full();
@@ -540,41 +559,59 @@ void AudioService::OpusCodecTask() {
     ESP_LOGW(TAG, "Opus codec task stopped");
 }
 
-void AudioService::SetDecodeSampleRate(int sample_rate, int frame_duration) {
-    if (decoder_sample_rate_ == sample_rate && decoder_duration_ms_ == frame_duration) {
-        return;
+bool AudioService::SetDecodeSampleRate(int sample_rate, int frame_duration) {
+    if (sample_rate <= 0 || frame_duration <= 0) {
+        ESP_LOGE(TAG, "Invalid decode audio params: sample_rate=%d frame_duration=%d",
+                 sample_rate, frame_duration);
+        return false;
+    }
+    if (opus_decoder_ != nullptr && decoder_sample_rate_ == sample_rate &&
+        decoder_duration_ms_ == frame_duration) {
+        return true;
     }
     std::unique_lock<std::mutex> decoder_lock(decoder_mutex_);
     if (opus_decoder_ != nullptr) {
         esp_opus_dec_close(opus_decoder_);
         opus_decoder_ = nullptr;
     }
-    decoder_lock.unlock();
+    decoder_sample_rate_ = 0;
+    decoder_duration_ms_ = 0;
+    decoder_frame_size_ = 0;
+
     esp_opus_dec_cfg_t opus_dec_cfg = OPUS_DEC_CFG(sample_rate, frame_duration);
     auto ret = esp_opus_dec_open(&opus_dec_cfg, sizeof(esp_opus_dec_cfg_t), &opus_decoder_);
-    if (opus_decoder_ == nullptr) {
-        ESP_LOGE(TAG, "Failed to create audio decoder, error code: %d", ret);
-        return;
-    }
-    decoder_sample_rate_ = sample_rate;
-    decoder_duration_ms_ = frame_duration;
-    decoder_frame_size_ = decoder_sample_rate_ / 1000 * frame_duration;
-
-    auto codec = Board::GetInstance().GetAudioCodec();
-    if (decoder_sample_rate_ != codec->output_sample_rate()) {
-        ESP_LOGI(TAG, "Resampling audio from %d to %d", decoder_sample_rate_,
-                 codec->output_sample_rate());
+    if (ret != ESP_AUDIO_ERR_OK || opus_decoder_ == nullptr) {
+        opus_decoder_ = nullptr;
+        decoder_lock.unlock();
         if (output_resampler_ != nullptr) {
             esp_ae_rate_cvt_close(output_resampler_);
             output_resampler_ = nullptr;
         }
+        ESP_LOGE(TAG, "Failed to create audio decoder, error code: %d", ret);
+        return false;
+    }
+    decoder_sample_rate_ = sample_rate;
+    decoder_duration_ms_ = frame_duration;
+    decoder_frame_size_ = decoder_sample_rate_ / 1000 * frame_duration;
+    decoder_lock.unlock();
+
+    // output_resampler_ is owned exclusively by OpusCodecTask(); manage it outside decoder_mutex_.
+    if (output_resampler_ != nullptr) {
+        esp_ae_rate_cvt_close(output_resampler_);
+        output_resampler_ = nullptr;
+    }
+    auto codec = Board::GetInstance().GetAudioCodec();
+    if (sample_rate != codec->output_sample_rate()) {
+        ESP_LOGI(TAG, "Resampling audio from %d to %d", sample_rate,
+                 codec->output_sample_rate());
         esp_ae_rate_cvt_cfg_t output_resampler_cfg =
-            RATE_CVT_CFG(decoder_sample_rate_, codec->output_sample_rate(), ESP_AUDIO_MONO);
+            RATE_CVT_CFG(sample_rate, codec->output_sample_rate(), ESP_AUDIO_MONO);
         auto resampler_ret = esp_ae_rate_cvt_open(&output_resampler_cfg, &output_resampler_);
         if (output_resampler_ == nullptr) {
             ESP_LOGE(TAG, "Failed to create output resampler, error code: %d", resampler_ret);
         }
     }
+    return true;
 }
 
 void AudioService::PushTaskToEncodeQueue(AudioTaskType type, std::vector<int16_t>&& pcm) {
@@ -659,6 +696,10 @@ void AudioService::EncodeWakeWord() {
 const std::string& AudioService::GetLastWakeWord() const {
     static const std::string empty;
     return audio_engine_ ? audio_engine_->GetLastDetectedWakeWord() : empty;
+}
+
+bool AudioService::IsPlaybackOutputDrained() const {
+    return codec_->IsOutputDrained();
 }
 
 std::vector<std::string> AudioService::GetWakeWords() const {
@@ -763,18 +804,40 @@ void AudioService::EnableVoiceProcessing(bool enable) {
 void AudioService::EnableAudioTesting(bool enable) {
     ESP_LOGI(TAG, "%s audio testing", enable ? "Enabling" : "Disabling");
     if (enable) {
-        xEventGroupSetBits(event_group_, AS_EVENT_AUDIO_TESTING_RUNNING);
-    } else {
-        xEventGroupClearBits(event_group_, AS_EVENT_AUDIO_TESTING_RUNNING);
-        /* Copy audio_testing_queue_ to audio_decode_queue_ */
-        std::lock_guard<std::mutex> lock(audio_queue_mutex_);
-        audio_decode_queue_.clear();
-        audio_decode_queue_.swap(audio_testing_queue_);
-        if (!audio_decode_queue_.empty()) {
-            playback_drained_notified_ = false;
+        {
+            /* Start every session from an empty queue so nothing from a previous
+             * session can replay first. */
+            std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+            audio_testing_queue_.clear();
         }
-        audio_queue_cv_.notify_all();
+        audio_testing_start_ms_ = esp_timer_get_time() / 1000;
+        xEventGroupSetBits(event_group_, AS_EVENT_AUDIO_TESTING_RUNNING);
+        return;
     }
+    const EventBits_t previous_bits =
+        xEventGroupClearBits(event_group_, AS_EVENT_AUDIO_TESTING_RUNNING);
+    if ((previous_bits & AS_EVENT_AUDIO_TESTING_RUNNING) == 0) {
+        // Already stopped; do not disturb playback queued by the last session.
+        return;
+    }
+    std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+    /* Accidental sessions (button bounce, noisy touch sensors) record only
+     * ambient noise; replaying it startles users. Drop short recordings. */
+    const int64_t duration_ms = esp_timer_get_time() / 1000 - audio_testing_start_ms_;
+    if (duration_ms < AUDIO_TESTING_MIN_DURATION_MS) {
+        ESP_LOGI(TAG, "Audio testing session too short (%lld ms), discarding recording",
+                 duration_ms);
+        audio_testing_queue_.clear();
+        audio_queue_cv_.notify_all();
+        return;
+    }
+    /* Copy audio_testing_queue_ to audio_decode_queue_ */
+    audio_decode_queue_.clear();
+    audio_decode_queue_.swap(audio_testing_queue_);
+    if (!audio_decode_queue_.empty()) {
+        playback_drained_notified_ = false;
+    }
+    audio_queue_cv_.notify_all();
 }
 
 void AudioService::EnableDeviceAec(bool enable) {
@@ -785,6 +848,24 @@ void AudioService::EnableDeviceAec(bool enable) {
         audio_engine_->EnableDeviceAec(enable);
     } else {
         ESP_LOGI(TAG, "Deferring AEC change until the audio engine is initialized");
+    }
+}
+
+void AudioService::SetVoiceCommands(const std::vector<VoiceCommandSpec>& commands) {
+    if (audio_engine_) {
+        audio_engine_->SetVoiceCommands(commands);
+    }
+}
+
+void AudioService::SetVoiceCommandEnabled(const std::string& name, bool enabled) {
+    if (audio_engine_) {
+        audio_engine_->SetVoiceCommandEnabled(name, enabled);
+    }
+}
+
+void AudioService::SetLocalCommandsActive(bool active) {
+    if (audio_engine_) {
+        audio_engine_->SetLocalCommandsActive(active);
     }
 }
 

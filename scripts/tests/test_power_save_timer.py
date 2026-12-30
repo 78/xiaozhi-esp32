@@ -83,12 +83,23 @@ int esp_pm_configure(const esp_pm_config_t* config) {
     pm_min_freq = config->min_freq_mhz;
     return ESP_OK;
 }
+using gpio_num_t = int;
+constexpr gpio_num_t GPIO_NUM_NC = -1;
 bool sleep_allowed = true;
+bool deep_sleep_config = false;
+std::vector<gpio_num_t> deep_sleep_calls;
+// Mirrors the real helper's contract: the web config decides, the timer only
+// calls it when a wake button is wired.
+bool TryPowerOffDeepSleep(gpio_num_t wake_button) {
+    deep_sleep_calls.push_back(wake_button);
+    return deep_sleep_config;
+}
 int dim_minutes = -1, off_minutes = -1;
 struct Settings {
     Settings(const char*, bool) {}
     bool GetBool(const char* key, bool) {
         assert(std::string(key).size() <= 15);  // NVS key limit
+        if (std::string(key) == "deep_sleep") return deep_sleep_config;
         return sleep_allowed;
     }
     int GetInt(const char* key, int fallback) {
@@ -179,6 +190,55 @@ int main(int argc, char** argv) {
     assert(argc == 2);
     std::string test = argv[1];
 
+    if (test == "activity_exits_active_sleep") {
+        wake_word_running = true;
+        PowerSaveTimer sleeping(160, 2, 5);
+        int entered = 0, exited = 0, requests = 0;
+        sleeping.OnEnterSleepMode([&]() { ++entered; });
+        sleeping.OnExitSleepMode([&]() { ++exited; });
+        sleeping.OnShutdownRequest([&]() { ++requests; });
+        sleeping.SetDeepSleepOnShutdown(0);
+        sleeping.SetEnabled(true);
+        Tick(2);
+        assert(entered == 1 && exited == 0 && light_sleep_enabled && !wake_word_running);
+        assert(requests == 0 && deep_sleep_calls.empty());
+        // Activity begins while already in sleep mode (e.g. OTA / assets upload):
+        // must wake immediately and never trigger shutdown/deep sleep while busy.
+        Application::GetInstance().idle = false;
+        Tick(10);
+        assert(exited == 1 && !light_sleep_enabled && wake_word_running && pm_min_freq == 160);
+        assert(requests == 0 && deep_sleep_calls.empty());
+        // Returning to idle starts a fresh countdown before sleeping and shutting down.
+        Application::GetInstance().idle = true;
+        Tick(1);
+        assert(entered == 1 && requests == 0);
+        Tick(1);
+        assert(entered == 2 && requests == 0);
+        Tick(2);
+        assert(requests == 0 && deep_sleep_calls.empty());
+        Tick(1);
+        assert(requests == 1 && deep_sleep_calls == std::vector<gpio_num_t>{0});
+        return 0;
+    }
+    if (test == "activity_during_sleep_rearms_shutdown") {
+        PowerSaveTimer sleeping(-1, 1, 3);
+        int entered = 0, exited = 0, requests = 0;
+        sleeping.OnEnterSleepMode([&]() { ++entered; });
+        sleeping.OnExitSleepMode([&]() { ++exited; });
+        sleeping.OnShutdownRequest([&]() { ++requests; });
+        sleeping.SetEnabled(true);
+        Tick(3);
+        assert(entered == 1 && exited == 0 && requests == 1);
+        Application::GetInstance().idle = false;
+        Tick(1);
+        assert(exited == 1 && requests == 1);
+        Application::GetInstance().idle = true;
+        Tick(2);
+        assert(entered == 2 && requests == 1);
+        Tick(1);
+        assert(requests == 2);
+        return 0;
+    }
     if (test == "disable_active_sleep" || test == "disable_dim_active_sleep") {
         wake_word_running = true;
         PowerSaveTimer sleeping(160, 1, 60);
@@ -306,6 +366,29 @@ int main(int argc, char** argv) {
     // caller explicitly invokes WakeUp().
     PowerSaveTimer timer(-1, -1, 2);
     int requests = 0;
+    if (test.rfind("deep_sleep", 0) == 0) {
+        PowerSaveTimer sleeping(-1, -1, 2);
+        if (test == "deep_sleep_stage_not_configured") {
+            // No wake button wired: the power-off stage must not try to sleep.
+            sleeping.OnShutdownRequest([&]() { ++requests; });
+        } else {
+            sleeping.SetDeepSleepOnShutdown(0);
+            if (test == "deep_sleep_stage_with_callback") {
+                sleeping.OnShutdownRequest([&]() { ++requests; });
+            }
+        }
+        sleeping.SetEnabled(true);
+        Tick(3);
+        // The board callback still runs when a wake button is not wired.
+        assert(requests == (test == "deep_sleep_stage" ? 0 : 1));
+        const std::vector<gpio_num_t> expected =
+            test == "deep_sleep_stage_not_configured" ? std::vector<gpio_num_t>{}
+                                                      : std::vector<gpio_num_t>{0};
+        assert(deep_sleep_calls == expected);
+        Tick(10);
+        assert(deep_sleep_calls == expected);  // the stage latches
+        return 0;
+    }
     timer.OnShutdownRequest([&]() { ++requests; });
     if (test == "settings_disabled") sleep_allowed = false;
     if (test == "nvs_override") { dim_minutes = 0; off_minutes = 1; }
@@ -385,11 +468,26 @@ int main(int argc, char** argv) {
     def test_busy_application_rearms_before_sleep(self):
         self.run_case("activity")
 
+    def test_busy_application_exits_active_sleep_and_blocks_shutdown(self):
+        self.run_case("activity_exits_active_sleep")
+
+    def test_busy_application_during_sleep_rearms_shutdown(self):
+        self.run_case("activity_during_sleep_rearms_shutdown")
+
     def test_reenable_is_noop_until_disabled(self):
         self.run_case("enable_transition")
 
     def test_callback_can_rearm_request(self):
         self.run_case("callback_rearm")
+
+    def test_deep_sleep_stage_sleeps_when_button_wired(self):
+        self.run_case("deep_sleep_stage")
+
+    def test_deep_sleep_stage_runs_after_board_callback(self):
+        self.run_case("deep_sleep_stage_with_callback")
+
+    def test_deep_sleep_stage_skipped_without_button(self):
+        self.run_case("deep_sleep_stage_not_configured")
 
     def test_settings_disable_timer(self):
         self.run_case("settings_disabled")

@@ -6,6 +6,7 @@
 #include <freertos/task.h>
 #include <esp_timer.h>
 
+#include <atomic>
 #include <string>
 #include <mutex>
 #include <deque>
@@ -17,6 +18,7 @@
 #include "protocol.h"
 #include "ota.h"
 #include "audio_service.h"
+#include "voice_command.h"
 #include "device_state.h"
 #include "device_state_machine.h"
 #include "notify/notify_player.h"
@@ -112,6 +114,9 @@ public:
 
     void Reboot();
     void WakeWordInvoke(const std::string& wake_word);
+    void AddVoiceCommand(VoiceCommand command);
+    void RemoveVoiceCommand(const std::string& name);
+    void SetVoiceCommandEnabled(const std::string& name, bool enabled);
     bool UpgradeFirmware(const std::string& url, const std::string& version = "");
     bool CanEnterSleepMode();
     void SendMcpMessage(const std::string& payload);
@@ -134,10 +139,15 @@ private:
 
     std::mutex mutex_;
     std::deque<std::function<void()>> main_tasks_;
+    std::vector<VoiceCommand> voice_commands_;
     std::unique_ptr<Protocol> protocol_;
     EventGroupHandle_t event_group_ = nullptr;
     esp_timer_handle_t clock_timer_handle_ = nullptr;
     esp_timer_handle_t startup_wake_word_hint_timer_ = nullptr;
+    esp_timer_handle_t audio_testing_timer_handle_ = nullptr;
+    esp_timer_handle_t playback_drain_retry_timer_ = nullptr;
+    std::atomic<uint32_t> audio_testing_session_{0};   // Ticks are scoped to the session that scheduled them
+    int64_t audio_testing_start_ms_ = 0;
     DeviceStateMachine state_machine_;
     ListeningMode listening_mode_ = kListeningModeAutoStop;
     AecMode aec_mode_ = kAecOff;
@@ -157,6 +167,21 @@ private:
     bool assets_version_checked_ = false;
     bool play_popup_on_listening_ = false;  // Flag to play popup sound after state changes to listening
     bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
+    // Serialize incoming audio with the main task during decoder startup.
+    std::mutex tts_buffer_mutex_;
+    static constexpr size_t kTtsStartupFrames = 8;
+    std::vector<std::unique_ptr<AudioStreamPacket>> pending_tts_packets_;
+    uint32_t tts_epoch_ = 0;
+    bool tts_start_pending_ = false;
+    bool tts_overflow_logged_ = false;
+    bool tts_accepting_ = false;
+    uint32_t BeginTts();
+    void ClearTtsBufferLocked();
+    void CancelTts();
+
+    bool pending_audio_testing_start_ = false;  // Waiting for the cue sound to drain before recording
+    bool pending_audio_testing_cue_ = false;  // Waiting for the previous replay to drain before playing the cue
+    bool audio_testing_replaying_ = false;    // Replay status is shown until playback drains
     int clock_ticks_ = 0;
     TaskHandle_t activation_task_handle_ = nullptr;
 
@@ -166,10 +191,18 @@ private:
     void HandleToggleChatEvent();
     void HandleStartListeningEvent();
     void HandleStopListeningEvent();
+    void HandlePlaybackDrainedEvent();
+    void StartAudioTesting();
+    void PlayAudioTestingCue();
+    void BeginAudioTestingRecording();
+    void StopAudioTesting();
+    void OnAudioTestingTick(uint32_t session);
     void HandleNetworkConnectedEvent();
     void HandleNetworkDisconnectedEvent();
     void HandleActivationDoneEvent();
     void HandleWakeWordDetectedEvent();
+    void SyncVoiceCommands(bool skip_if_empty = false);
+    void HandleVoiceCommand(const std::string& name);
     void ContinueOpenAudioChannel(ListeningMode mode);
     void BeginWakeWordInvoke(const std::string& wake_word);
     void ContinueWakeWordInvoke(const std::string& wake_word);

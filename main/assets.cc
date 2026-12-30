@@ -29,12 +29,7 @@ struct mmap_assets_table {
 
 Assets::Assets() {
     UseBuiltInTextFontCapability();
-#if HAVE_LVGL
-    strategy_ = std::make_unique<Assets::LvglStrategy>();
-#else
-    strategy_ = std::make_unique<Assets::EmoteStrategy>();
-#endif
-    // Initialize the partition
+    // Initialize the partition (auto-detects BundleFS vs legacy assets.bin)
     InitializePartition();
 }
 
@@ -55,7 +50,29 @@ bool Assets::Apply(bool refresh_display_theme) {
 }
 
 bool Assets::InitializePartition() {
-    return strategy_ ? strategy_->InitializePartition(this) : false;
+    UnApplyPartition();
+    partition_valid_ = false;
+#if HAVE_LVGL
+    if (!FindPartition(this)) {
+        strategy_.reset();
+        return false;
+    }
+#ifndef ASSETS_DISABLE_BUNDLEFS
+    if (BundleFsStrategy::HasBundleFsPartition(partition_)) {
+        strategy_ = std::make_unique<Assets::BundleFsStrategy>();
+        if (strategy_->InitializePartition(this)) {
+            return true;
+        }
+        ESP_LOGW(TAG, "BundleFS mount failed; falling back to legacy assets.bin");
+        strategy_.reset();
+    }
+#endif
+    strategy_ = std::make_unique<Assets::LvglStrategy>();
+    return strategy_->InitializePartition(this);
+#else
+    strategy_ = std::make_unique<Assets::EmoteStrategy>();
+    return strategy_->InitializePartition(this);
+#endif
 }
 
 void Assets::UnApplyPartition() {
@@ -85,6 +102,10 @@ void Assets::DisableTextFontGlyphPush() { text_font_capability_ = {}; }
 
 bool Assets::GetAssetData(const std::string& name, void*& ptr, size_t& size) {
     return strategy_ ? strategy_->GetAssetData(this, name, ptr, size) : false;
+}
+
+bool Assets::GetBundleData(const std::string& name, const void*& ptr, size_t& size) {
+    return strategy_ ? strategy_->GetBundleData(this, name, ptr, size) : false;
 }
 
 bool Assets::LoadSrmodelsFromIndex(Assets* assets, cJSON* root) {
@@ -214,15 +235,41 @@ bool Assets::LvglStrategy::InitializePartition(Assets* assets) {
         return false;
     }
 
-    checksum_valid_ = true;
+    const size_t max_files = stored_len / sizeof(mmap_assets_table);
+    if (stored_files > max_files) {
+        ESP_LOGE(TAG, "Asset file count (%lu) exceeds payload length (%lu)", stored_files,
+                 stored_len);
+        UnApplyPartition(assets);
+        assets->partition_valid_ = false;
+        return false;
+    }
+    const size_t table_bytes = static_cast<size_t>(stored_files) * sizeof(mmap_assets_table);
+    const size_t data_bytes = stored_len - table_bytes;
+    constexpr size_t kAssetMagicSize = 2;
 
     for (uint32_t i = 0; i < stored_files; i++) {
         auto item = (const mmap_assets_table*)(mmap_root_ + 12 + i * sizeof(mmap_assets_table));
-        auto asset = Asset{.size = static_cast<size_t>(item->asset_size),
-                           .offset = static_cast<size_t>(
-                               12 + sizeof(mmap_assets_table) * stored_files + item->asset_offset)};
-        assets_[item->asset_name] = asset;
+        const size_t name_len = strnlen(item->asset_name, sizeof(item->asset_name));
+        if (name_len == 0) {
+            ESP_LOGE(TAG, "Empty asset name at index %lu", i);
+            UnApplyPartition(assets);
+            assets->partition_valid_ = false;
+            return false;
+        }
+        const size_t offset = static_cast<size_t>(item->asset_offset);
+        const size_t size = static_cast<size_t>(item->asset_size);
+        if (offset > data_bytes || data_bytes - offset < kAssetMagicSize ||
+            size > data_bytes - offset - kAssetMagicSize) {
+            ESP_LOGE(TAG, "Asset '%.*s' out of bounds (offset=%zu size=%zu data=%zu)",
+                     static_cast<int>(name_len), item->asset_name, offset, size, data_bytes);
+            UnApplyPartition(assets);
+            assets->partition_valid_ = false;
+            return false;
+        }
+        assets_[std::string(item->asset_name, name_len)] =
+            Asset{.size = size, .offset = 12 + table_bytes + offset};
     }
+    checksum_valid_ = true;
     return checksum_valid_;
 }
 

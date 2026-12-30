@@ -1384,7 +1384,7 @@ class BuildOptionTests(unittest.TestCase):
                         )
                         source = "\n".join(f"#define {line.split('=')[0]} 1"
                                            for line in fragment if line.endswith("=y"))
-                        if variant["board"] == "wk-esp32s3-dev":
+                        if variant["board"] == "wksmart/wk-esp32s3-dev":
                             # The WK display family is a separate Kconfig choice
                             # whose default is OLED, before the panel selection.
                             source += "\n#define CONFIG_WK_ESP32S3_DEV_DISPLAY_OLED 1"
@@ -1912,6 +1912,14 @@ class CliTests(unittest.TestCase):
             "  - variant-a\n"
             "  - variant-b\n",
         )
+
+    def test_non_build_modes_reject_wake_word_display_name(self):
+        for mode in ("--list-boards", "--list-languages", "--list-wake-words", "--select-changed"):
+            with self.subTest(mode=mode), contextlib.redirect_stderr(io.StringIO()) as error:
+                with self.assertRaises(SystemExit) as raised:
+                    build.main([mode, "--wake-word-display-name", "Hello"])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn(mode, error.getvalue())
 
     def test_list_languages_supports_json(self):
         output = io.StringIO()

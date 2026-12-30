@@ -10,6 +10,7 @@
 #include <model_path.h>
 
 #include "audio_codec.h"
+#include "voice_command.h"
 
 class AudioEngine {
 public:
@@ -33,6 +34,16 @@ public:
     virtual void OnWakeWordDetected(std::function<void(const std::string& wake_word)> callback) = 0;
     virtual void OnOutput(std::function<void(std::vector<int16_t>&& data)> callback) = 0;
     virtual void OnVadStateChange(std::function<void(bool speaking)> callback) = 0;
+
+    virtual void SetVoiceCommands(const std::vector<VoiceCommandSpec>& commands) { (void)commands; }
+    virtual void SetVoiceCommandEnabled(const std::string& name, bool enabled) {
+        (void)name;
+        (void)enabled;
+    }
+    virtual void SetLocalCommandsActive(bool active) { (void)active; }
+    virtual void OnVoiceCommandDetected(std::function<void(const std::string& name)> callback) {
+        (void)callback;
+    }
 
     virtual void EncodeWakeWordData() = 0;
     virtual bool GetWakeWordOpus(std::vector<uint8_t>& opus) = 0;

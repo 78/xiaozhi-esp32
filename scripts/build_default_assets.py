@@ -332,6 +332,25 @@ def process_extra_files(extra_files_dir, assets_dir):
     return extra_files_list
 
 
+def parse_text_font_meta(text_font, font_bundle_id):
+    """Build text_font_meta dict from a Noto CBIN filename and bundle ID."""
+    if not font_bundle_id:
+        raise ValueError("font_bundle_id is required when packaging a text font")
+    stem = os.path.splitext(text_font)[0]
+    marker = '_common_'
+    if marker in stem:
+        match = re.fullmatch(r"(\d+)_(\d+)", stem.split(marker, 1)[1])
+        if not match:
+            raise ValueError(f"invalid Noto text font name: {text_font}")
+        return {
+            "charset": "common",
+            "size": int(match.group(1)),
+            "bpp": int(match.group(2)),
+            "bundle": font_bundle_id,
+        }
+    return None
+
+
 def generate_index_json(assets_dir, srmodels, text_font, emoji_collection, extra_files=None,
                         multinet_model_info=None, font_bundle_id=None):
     """Generate index.json file"""
@@ -343,21 +362,9 @@ def generate_index_json(assets_dir, srmodels, text_font, emoji_collection, extra
         index_data["srmodels"] = srmodels
     
     if text_font:
-        if not font_bundle_id:
-            raise ValueError("font_bundle_id is required when packaging a text font")
         index_data["text_font"] = text_font
-        stem = os.path.splitext(text_font)[0]
-        marker = '_common_'
-        if marker in stem:
-            match = re.fullmatch(r"(\d+)_(\d+)", stem.split(marker, 1)[1])
-            if not match:
-                raise ValueError(f"invalid Noto text font name: {text_font}")
-            text_font_meta = {
-                "charset": "common",
-                "size": int(match.group(1)),
-                "bpp": int(match.group(2)),
-                "bundle": font_bundle_id,
-            }
+        text_font_meta = parse_text_font_meta(text_font, font_bundle_id)
+        if text_font_meta:
             index_data["text_font_meta"] = text_font_meta
     
     if emoji_collection:
@@ -965,6 +972,113 @@ def build_assets_integrated(wakenet_model_paths, multinet_model_paths, text_font
             shutil.rmtree(temp_build_dir)
 
 
+def build_assets_bundlefs(wakenet_model_paths, multinet_model_paths, text_font_path,
+                          emoji_collection_path, extra_files_path, output_path,
+                          partition_size, multinet_model_info=None, font_bundle_id=None,
+                          idf_target=None, entry_capacity=16,
+                          xiaozhi_wake_model=None, xiaozhi_wake_defaults=None,
+                          trimmed=True):
+    """Build a BundleFS v3 assets image containing self-describing Generic Bundles (no index.json)."""
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    import bundlefs_packer
+
+    if partition_size is None or partition_size <= 0:
+        raise ValueError("partition_size (--max_size) is required when building a BundleFS image")
+
+    temp_build_dir = os.path.join(os.path.dirname(os.path.abspath(output_path)), "temp_build_bundlefs")
+    assets_dir = os.path.join(temp_build_dir, "assets")
+    try:
+        if os.path.exists(temp_build_dir):
+            shutil.rmtree(temp_build_dir)
+        ensure_dir(temp_build_dir)
+        ensure_dir(assets_dir)
+
+        bundles = {}
+
+        # 1. `wake` Bundle (XiaozhiWake .xzwk OR ESP-SR srmodels.bin)
+        if xiaozhi_wake_model:
+            with open(xiaozhi_wake_model, 'rb') as f:
+                model_bytes = f.read()
+            wake_meta = {"engine": "xiaozhi_wake"}
+            if xiaozhi_wake_defaults:
+                wake_meta["defaults"] = xiaozhi_wake_defaults
+            bundles["wake"] = bundlefs_packer.pack_bundle(
+                {"model.xzwk": model_bytes}, meta=wake_meta
+            )
+        elif wakenet_model_paths or multinet_model_paths:
+            srmodels = process_sr_models(
+                wakenet_model_paths, multinet_model_paths, temp_build_dir, assets_dir,
+                idf_target=idf_target,
+            )
+            if srmodels:
+                with open(os.path.join(assets_dir, srmodels), 'rb') as f:
+                    sr_bytes = f.read()
+                wake_meta = {"engine": "esp_sr"}
+                if multinet_model_info:
+                    wake_meta["multinet"] = multinet_model_info
+                bundles["wake"] = bundlefs_packer.pack_bundle(
+                    {"srmodels.bin": sr_bytes}, meta=wake_meta
+                )
+
+        # 2. `font` Bundle
+        if text_font_path:
+            font_filename = os.path.basename(text_font_path)
+            font_meta = parse_text_font_meta(font_filename, font_bundle_id) or {}
+            with open(text_font_path, 'rb') as f:
+                font_bytes = f.read()
+            bundles["font"] = bundlefs_packer.pack_bundle(
+                {"font.cbin": font_bytes}, meta=font_meta
+            )
+
+        # 3. `emoji` Bundle (LVGL PNG/GIF collection + esp-hi .eaf extra files)
+        emoji_entries = {}
+        emoji_meta = {}
+        if emoji_collection_path and os.path.exists(emoji_collection_path):
+            emoji_meta["collection"] = os.path.basename(emoji_collection_path)
+            for root, _, files in os.walk(emoji_collection_path):
+                for fname in sorted(files):
+                    if fname.lower().endswith(('.png', '.gif')):
+                        stem = os.path.splitext(fname)[0]
+                        with open(os.path.join(root, fname), 'rb') as f:
+                            emoji_entries[stem] = f.read()
+        if extra_files_path and os.path.exists(extra_files_path):
+            for root, _, files in os.walk(extra_files_path):
+                for fname in sorted(files):
+                    if fname.startswith('.'):
+                        continue
+                    with open(os.path.join(root, fname), 'rb') as f:
+                        emoji_entries[fname] = f.read()
+        if emoji_entries:
+            bundles["emoji"] = bundlefs_packer.pack_bundle(
+                emoji_entries, meta=emoji_meta if emoji_meta else None
+            )
+
+        image = bundlefs_packer.make_bundlefs_image(
+            bundles,
+            partition_size=partition_size,
+            entry_capacity=entry_capacity,
+            trimmed=trimmed,
+        )
+        os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+        with open(output_path, 'wb') as f:
+            f.write(image)
+
+        print(f"Successfully generated BundleFS assets image: {output_path}")
+        print(
+            f"BundleFS image size: {len(image) / 1024:.2f}K ({len(image)} bytes) "
+            f"for {partition_size / 1024:.0f}K partition, bundles={list(bundles.keys())}"
+        )
+        return True
+    except Exception as e:
+        print(f"Error: Failed to build BundleFS assets: {e}")
+        return False
+    finally:
+        if os.path.exists(temp_build_dir):
+            shutil.rmtree(temp_build_dir)
+
+
 def main():
     parser = argparse.ArgumentParser(description='Build default assets based on configuration')
     parser.add_argument('--sdkconfig', required=True, help='Path to sdkconfig file')
@@ -977,7 +1091,14 @@ def main():
     parser.add_argument('--base_assets', help='Replace speech models in an existing custom/Emote assets file')
     parser.add_argument('--name_length', type=int, default=32, help='Base assets filename field length')
     parser.add_argument('--max_size', type=lambda v: int(v, 0), default=None,
-                        help='Fail if assets.bin exceeds this many bytes (decimal or 0x hex)')
+                        help='Fail if assets.bin exceeds this many bytes (decimal or 0x hex); '
+                             'also sets partition_size for --format bundlefs')
+    parser.add_argument('--format', choices=('legacy', 'bundlefs'), default='legacy',
+                        help='Output assets container format (default: legacy)')
+    parser.add_argument('--entry_capacity', type=int, default=16,
+                        help='BundleFS catalog entry capacity (default: 16)')
+    parser.add_argument('--xiaozhi_wake_model', help='Optional .xzwk model path for --format bundlefs wake bundle')
+    parser.add_argument('--xiaozhi_wake_defaults', help='Optional JSON string or @file for wake bundle meta.defaults')
     
     args = parser.parse_args()
     
@@ -1097,20 +1218,46 @@ def main():
         return
     
     # Check if we have anything to build
-    if not wakenet_model_paths and not multinet_model_paths and not text_font_path and not emoji_collection_path and not extra_files_path and not multinet_model_info:
+    if (not wakenet_model_paths and not multinet_model_paths and not text_font_path and
+            not emoji_collection_path and not extra_files_path and not multinet_model_info and
+            not args.xiaozhi_wake_model):
+        if args.format == 'bundlefs' and args.max_size:
+            print("No initial bundles selected; generating empty BundleFS v3 volume")
+            success = build_assets_bundlefs(
+                None, None, None, None, None, args.output,
+                partition_size=args.max_size, entry_capacity=args.entry_capacity)
+            if not success:
+                sys.exit(1)
+            print("Build completed successfully!")
+            return
         print("Warning: No assets to build (no SR models, text font, emoji collection, extra files, or custom wake word)")
         # Create an empty assets.bin file
-        os.makedirs(os.path.dirname(args.output), exist_ok=True)
+        os.makedirs(os.path.dirname(args.output) or '.', exist_ok=True)
         with open(args.output, 'wb') as f:
             pass  # Create empty file
         print(f"Created empty assets.bin: {args.output}")
         return
     
     # Build the assets
-    success = build_assets_integrated(
-        wakenet_model_paths, multinet_model_paths, text_font_path, emoji_collection_path,
-        extra_files_path, args.output, multinet_model_info, font_bundle_id, args.max_size,
-        idf_target=idf_target)
+    if args.format == 'bundlefs':
+        xz_defaults = None
+        if args.xiaozhi_wake_defaults:
+            if args.xiaozhi_wake_defaults.startswith('@'):
+                with open(args.xiaozhi_wake_defaults[1:], 'r', encoding='utf-8') as f:
+                    xz_defaults = json.load(f)
+            else:
+                xz_defaults = json.loads(args.xiaozhi_wake_defaults)
+        success = build_assets_bundlefs(
+            wakenet_model_paths, multinet_model_paths, text_font_path, emoji_collection_path,
+            extra_files_path, args.output, partition_size=args.max_size,
+            multinet_model_info=multinet_model_info, font_bundle_id=font_bundle_id,
+            idf_target=idf_target, entry_capacity=args.entry_capacity,
+            xiaozhi_wake_model=args.xiaozhi_wake_model, xiaozhi_wake_defaults=xz_defaults)
+    else:
+        success = build_assets_integrated(
+            wakenet_model_paths, multinet_model_paths, text_font_path, emoji_collection_path,
+            extra_files_path, args.output, multinet_model_info, font_bundle_id, args.max_size,
+            idf_target=idf_target)
     
     if not success:
         sys.exit(1)

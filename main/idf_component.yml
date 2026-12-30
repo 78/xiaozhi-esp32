@@ -28,7 +28,7 @@ dependencies:
   # Stay below the P4 rev>=3.0 CMake gate until rev-1.x boards are retired.
   espressif/esp_audio_effects: ~1.3.0
   espressif/esp_audio_codec: ~2.5.0
-  78/esp-ml307: ~3.8.3
+  78/esp-ml307: ~3.8.4
   78/uart-uhci:
     version: ^0.4.1
     rules:
@@ -38,6 +38,8 @@ dependencies:
     rules:
     - if: target not in [esp32]
   78/xiaozhi-fonts: ~2.0.0
+  78/xiaozhi-wake: ~0.2.0
+  78/bundlefs: ~0.3.0
   espressif/led_strip: ~3.0.3
   espressif/esp_codec_dev: ~1.6.2
   espressif/esp-sr: ==2.4.7
@@ -77,6 +79,10 @@ dependencies:
     rules:
     - if: target in [esp32s31]
   espressif/esp_lcd_touch_cst816s: ^1.1.2
+  espressif/esp_lcd_touch:
+    version: ^1.2.1
+    rules:
+    - if: target == esp32s3 && ($CONFIG{BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_RLCD_4_2B} == True || $CONFIG{BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_RLCD_4_2C} == True)
   waveshare/esp_lcd_touch_cst3530:
     version: ^1.0.0
     rules:

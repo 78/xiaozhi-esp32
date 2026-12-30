@@ -46,6 +46,9 @@
 #define MAX_DECODE_PACKETS_IN_QUEUE (1200 / OPUS_FRAME_DURATION_MS)
 #define MAX_SEND_PACKETS_IN_QUEUE (2400 / OPUS_FRAME_DURATION_MS)
 #define AUDIO_TESTING_MAX_DURATION_MS 10000
+// Sessions shorter than this are accidental (button bounce, noisy touch
+// sensors) and are discarded instead of being replayed to the user.
+#define AUDIO_TESTING_MIN_DURATION_MS 2000
 #define MAX_TIMESTAMPS_IN_QUEUE 3
 
 #define AUDIO_POWER_TIMEOUT_MS 15000
@@ -85,6 +88,7 @@
 struct AudioServiceCallbacks {
     std::function<void(void)> on_send_queue_available;
     std::function<void(const std::string&)> on_wake_word_detected;
+    std::function<void(const std::string&)> on_voice_command_detected;
     std::function<void(bool)> on_vad_change;
     std::function<void(void)> on_audio_testing_queue_full;
     // Fired when the decode/playback queues and their in-flight work are drained.
@@ -131,6 +135,9 @@ public:
     const std::string& GetLastWakeWord() const;
     std::vector<std::string> GetWakeWords() const;
     std::string GetWakeWordModelName() const;
+    // True when the codec has physically finished the speaker output (TX DMA
+    // drained), not only when the software queues are empty.
+    bool IsPlaybackOutputDrained() const;
     bool IsVoiceDetected() const { return voice_detected_; }
     bool IsIdle();
     bool IsPlaybackIdle();
@@ -147,6 +154,10 @@ public:
     void EnableVoiceProcessing(bool enable);
     void EnableAudioTesting(bool enable);
     void EnableDeviceAec(bool enable);
+
+    void SetVoiceCommands(const std::vector<VoiceCommandSpec>& commands);
+    void SetVoiceCommandEnabled(const std::string& name, bool enabled);
+    void SetLocalCommandsActive(bool active);
 
     void SetCallbacks(AudioServiceCallbacks& callbacks);
 
@@ -200,6 +211,7 @@ private:
     FixedQueue<std::unique_ptr<AudioStreamPacket>, MAX_SEND_PACKETS_IN_QUEUE> audio_send_queue_;
     FixedQueue<std::unique_ptr<AudioStreamPacket>, kAudioTestingPacketCapacity>
         audio_testing_queue_;
+    int64_t audio_testing_start_ms_ = 0;
     FixedQueue<AudioTask, MAX_ENCODE_TASKS_IN_QUEUE> audio_encode_queue_;
     FixedQueue<AudioTask, MAX_PLAYBACK_TASKS_IN_QUEUE> audio_playback_queue_;
     bool decode_in_flight_ = false;
@@ -228,7 +240,7 @@ private:
     void OpusCodecTask();
     void PushTaskToEncodeQueue(AudioTaskType type, std::vector<int16_t>&& pcm);
     bool InitializeAudioEngine();
-    void SetDecodeSampleRate(int sample_rate, int frame_duration);
+    bool SetDecodeSampleRate(int sample_rate, int frame_duration);
     void CheckAndUpdateAudioPowerState();
     bool IsPlaybackDrainedLocked() const;
     bool MarkPlaybackDrainedLocked();

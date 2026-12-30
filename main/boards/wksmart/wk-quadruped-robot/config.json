@@ -1,0 +1,10 @@
+{
+    "manufacturer": "wksmart",
+    "type": "wk-quadruped-robot",
+    "target": "esp32s3",
+    "builds": [
+        {
+            "name": "wk-quadruped-robot"
+        }
+    ]
+}

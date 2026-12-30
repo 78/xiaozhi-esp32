@@ -1,0 +1,15 @@
+{
+    "manufacturer": "waveshare",
+    "type": "esp32-s3-touch-rlcd-4.2b",
+    "target": "esp32s3",
+    "builds": [
+        {
+            "name": "esp32-s3-touch-rlcd-4.2b",
+            "sdkconfig_append": [
+                "CONFIG_USE_WECHAT_MESSAGE_STYLE=n",
+                "CONFIG_USE_DEVICE_AEC=y",
+                "CONFIG_ESP_LCD_TOUCH_MAX_POINTS=2"
+            ]
+        }
+    ]
+}

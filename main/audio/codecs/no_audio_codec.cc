@@ -71,6 +71,7 @@ NoAudioCodecDuplex::NoAudioCodecDuplex(int input_sample_rate, int output_sample_
         }
     };
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(tx_handle_, &std_cfg));
+    InitTxDmaTracking(chan_cfg);
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(rx_handle_, &std_cfg));
     ESP_LOGI(TAG, "Duplex channels created");
 }
@@ -132,6 +133,7 @@ NoAudioCodecSimplex::NoAudioCodecSimplex(int input_sample_rate, int output_sampl
         }
     };
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(tx_handle_, &std_cfg));
+    InitTxDmaTracking(chan_cfg);
 
     // Create a new channel for MIC
     chan_cfg.id = XIAOZHI_I2S_PORT(1);
@@ -201,6 +203,7 @@ NoAudioCodecSimplex::NoAudioCodecSimplex(int input_sample_rate, int output_sampl
         }
     };
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(tx_handle_, &std_cfg));
+    InitTxDmaTracking(chan_cfg);
 
     // Create a new channel for MIC
     chan_cfg.id = XIAOZHI_I2S_PORT(1);
@@ -213,6 +216,50 @@ NoAudioCodecSimplex::NoAudioCodecSimplex(int input_sample_rate, int output_sampl
     std_cfg.gpio_cfg.din = mic_din;
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(rx_handle_, &std_cfg));
     ESP_LOGI(TAG, "Simplex channels created");
+}
+
+void IRAM_ATTR NoAudioCodec::OnTxBufferSent() {
+    // This ISR is the only writer, so load+store is equivalent to an atomic
+    // increment. fetch_add() must NOT be used here: it compiles into a
+    // __atomic_fetch_add_4() call that lives in flash, which breaks the IRAM
+    // path when CONFIG_I2S_ISR_IRAM_SAFE runs the callback with the flash
+    // cache disabled (verified in the disassembly).
+    uint32_t sent = tx_buffers_sent_.load(std::memory_order_relaxed);
+    tx_buffers_sent_.store(sent + 1, std::memory_order_relaxed);
+}
+
+// ISR context: must stay lock-free and IRAM-safe (CONFIG_I2S_ISR_IRAM_SAFE).
+bool IRAM_ATTR NoAudioCodec::TxSentCallback(i2s_chan_handle_t, i2s_event_data_t*, void* user) {
+    static_cast<NoAudioCodec*>(user)->OnTxBufferSent();
+    return false;
+}
+
+void NoAudioCodec::InitTxDmaTracking(const i2s_chan_config_t& cfg) {
+    tx_dma_desc_num_ = cfg.dma_desc_num;
+    i2s_event_callbacks_t callbacks = {};
+    callbacks.on_sent = TxSentCallback;
+    ESP_ERROR_CHECK(i2s_channel_register_event_callback(tx_handle_, &callbacks, this));
+}
+
+void NoAudioCodec::RecordTxWrite() {
+    // The target is re-recorded per write, so on_sent ticks for the idle
+    // silence the DMA keeps transmitting cannot drift it ahead of playback.
+    tx_target_buffers_.store(
+        tx_buffers_sent_.load(std::memory_order_relaxed) + tx_dma_desc_num_,
+        std::memory_order_relaxed);
+}
+
+bool NoAudioCodec::IsOutputDrained() const {
+    if (tx_dma_desc_num_ == 0) {
+        // A subclass that never initialized TX tracking reports drained:
+        // playback notifications must not wait for the output power timeout.
+        return true;
+    }
+    // Wrap-safe: drained once every DMA buffer queued by the last Write has
+    // physically left the codec.
+    return static_cast<int32_t>(
+               tx_buffers_sent_.load(std::memory_order_relaxed) -
+               tx_target_buffers_.load(std::memory_order_relaxed)) >= 0;
 }
 
 int NoAudioCodec::Write(const int16_t* data, int samples) {
@@ -235,6 +282,7 @@ int NoAudioCodec::Write(const int16_t* data, int samples) {
 
     size_t bytes_written;
     ESP_ERROR_CHECK(i2s_channel_write(tx_handle_, buffer.data(), samples * sizeof(int32_t), &bytes_written, portMAX_DELAY));
+    RecordTxWrite();
     return bytes_written / sizeof(int32_t);
 }
 
@@ -276,7 +324,11 @@ void NoAudioCodec::EnableOutput(bool enable) {
     if (enable) {
         ESP_ERROR_CHECK(i2s_channel_enable(tx_handle_));
     } else {
+        // Disabling stops the hardware and drops pending TX DMA: nothing is
+        // left playing, so the drained target follows the sent counter.
         ESP_ERROR_CHECK(i2s_channel_disable(tx_handle_));
+        tx_target_buffers_.store(
+            tx_buffers_sent_.load(std::memory_order_relaxed), std::memory_order_relaxed);
     }
     AudioCodec::EnableOutput(enable);
 }

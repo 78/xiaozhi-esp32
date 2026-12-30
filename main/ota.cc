@@ -24,7 +24,10 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <expected>
 #include <system_error>
 #include <vector>
@@ -259,19 +262,32 @@ NetworkResult<> Ota::CheckVersion() {
         cJSON *timezone_offset = cJSON_GetObjectItem(server_time, "timezone_offset");
         
         if (cJSON_IsNumber(timestamp)) {
-            // 设置系统时间
+            // Set system time. `timestamp` is epoch milliseconds in UTC, which is also what SNTP
+            // yields, so both sources share one basis. Keep the clock in UTC and apply the
+            // timezone to local-time formatting via POSIX TZ instead of mutating the epoch.
             struct timeval tv;
             double ts = timestamp->valuedouble;
-            
-            // 如果有时区偏移，计算本地时间
-            if (cJSON_IsNumber(timezone_offset)) {
-                ts += (timezone_offset->valueint * 60 * 1000); // 转换分钟为毫秒
-            }
-            
+
             tv.tv_sec = (time_t)(ts / 1000);  // 转换毫秒为秒
             tv.tv_usec = (suseconds_t)((long long)ts % 1000) * 1000;  // 剩余的毫秒转换为微秒
             settimeofday(&tv, NULL);
             has_server_time_ = true;
+
+            if (cJSON_IsNumber(timezone_offset)) {
+                int offset_min = timezone_offset->valueint;
+                ESP_LOGI(TAG, "Server timezone offset: %d minutes", offset_min);
+
+                // POSIX TZ offsets have the opposite sign: UTC+8 (+480 min) -> "UTC-08:00".
+                // Format with hours and minutes so non-whole-hour zones (e.g. +330/+345) work.
+                int abs_min = offset_min < 0 ? -offset_min : offset_min;
+                char tz[24];
+                snprintf(tz, sizeof(tz), "UTC%c%02d:%02d",
+                         offset_min >= 0 ? '-' : '+',
+                         abs_min / 60, abs_min % 60);
+                setenv("TZ", tz, 1);
+                tzset();
+                ESP_LOGI(TAG, "Applied timezone via TZ=%s", tz);
+            }
         }
     } else {
         ESP_LOGW(TAG, "No server_time section found!");
@@ -381,6 +397,9 @@ bool Ota::Upgrade(const std::string& firmware_url, std::function<void(int progre
         auto ret = http->Read(buffer + buffer_offset, PAGE_SIZE - buffer_offset);
         if (!ret) {
             ESP_LOGE(TAG, "Failed to read HTTP data: %s", ret.error().ToString().c_str());
+            if (image_header_checked) {
+                esp_ota_abort(update_handle);
+            }
             heap_caps_free(buffer);
             return false;
         }

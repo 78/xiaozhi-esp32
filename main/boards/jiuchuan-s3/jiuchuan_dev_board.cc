@@ -119,7 +119,7 @@ private:
             }
         }
         #endif
-        //一分钟进入浅睡眠，5分钟进入深睡眠关机
+        // 空闲 5 分钟进入浅睡眠（关屏、降背光）；第三个参数 -1 表示不自动关机（关机由长按电源键触发）
         power_save_timer_ = new PowerSaveTimer(-1, (60*5), -1);
         // power_save_timer_ = new PowerSaveTimer(-1, 6, 10);//test
         power_save_timer_->OnEnterSleepMode([this]() {
@@ -303,7 +303,7 @@ private:
         io_config.trans_queue_depth = 10;
         io_config.lcd_cmd_bits = 8;
         io_config.lcd_param_bits = 8;
-        esp_lcd_new_panel_io_spi(SPI3_HOST, &io_config, &panel_io);
+        ESP_ERROR_CHECK(esp_lcd_new_panel_io_spi(SPI3_HOST, &io_config, &panel_io));
 
         // 初始化液晶屏驱动芯片9309
         ESP_LOGI(TAG, "Install LCD driver");
@@ -311,7 +311,7 @@ private:
         panel_config.reset_gpio_num = GPIO_NUM_NC;
         panel_config.rgb_ele_order = LCD_RGB_ELEMENT_ORDER_BGR;
         panel_config.bits_per_pixel = 16;
-        esp_lcd_new_panel_gc9309na(panel_io, &panel_config, &panel);
+        ESP_ERROR_CHECK(esp_lcd_new_panel_gc9309na(panel_io, &panel_config, &panel));
 
         esp_lcd_panel_reset(panel);
 
@@ -329,14 +329,6 @@ private:
         if (!sd_card_.Init()) {
             ESP_LOGW(BOARD_TAG, "TF 卡未挂载，跳过 SD 相关功能");
         }
-
-        // 
-
-        // for test
-        std::string json;
-        size_t count = 0;
-        sd_card_.ListDir("/sdcard", json, 512, count);
-        ESP_LOGE(BOARD_TAG, "/sdcard/目录：%s", json.c_str());
     }
 
     void InitializeBoardMcpTools() {
@@ -423,7 +415,7 @@ public:
 
         static Es8311AudioCodec audio_codec(
             codec_i2c_bus_, 
-            I2C_NUM_0, 
+            (i2c_port_t)1, 
             AUDIO_INPUT_SAMPLE_RATE, 
             AUDIO_OUTPUT_SAMPLE_RATE,
             AUDIO_I2S_GPIO_MCLK, 

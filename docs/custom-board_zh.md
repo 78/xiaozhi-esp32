@@ -425,6 +425,23 @@ python scripts/build.py --list-wake-words --json
 - 默认生成 `build/merged-binary.bin`，不创建 ZIP；指定 `--zip` 时会重新生成
   `releases/v<版本>_<名称>.zip`
 
+#### Windows：解压 `esp_video` 时出现 `FileNotFoundError`
+
+如果执行 `idf.py set-target` 时提示找不到 `Espressif\ComponentManager\Cache`
+下的 `example_video_common_board.h`，可能是完整路径超出了解压进程在
+Windows 上支持的长度。移动工程目录无法缩短这个缓存路径。
+
+在 ESP-IDF 的 PowerShell 终端中，将组件缓存设到可写的短路径，再重试
+刚才失败的命令。以 ESP32-S3 为例：
+
+```powershell
+$env:IDF_COMPONENT_CACHE_PATH = "$HOME\.idf-cache"
+idf.py set-target esp32s3
+```
+
+该设置仅对当前终端会话生效。组件管理器会下载新缓存中缺少的依赖。
+参见 [#2514](https://github.com/78/xiaozhi-esp32/issues/2514)。
+
 #### Windows：命令行过长
 
 如果 Windows 编译时因编译器命令超过 32,767 字符上限而出现 Ninja

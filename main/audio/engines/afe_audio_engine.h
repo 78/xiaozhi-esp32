@@ -18,7 +18,8 @@
 #include "audio_engine.h"
 #include "wake_words/wake_word_audio_cache.h"
 
-class CustomWakeWord;
+class EspMultiNet;
+class XiaozhiWake;
 
 class AfeAudioEngine : public AudioEngine {
 public:
@@ -44,6 +45,11 @@ public:
     void OnOutput(std::function<void(std::vector<int16_t>&& data)> callback) override;
     void OnVadStateChange(std::function<void(bool speaking)> callback) override;
 
+    void SetVoiceCommands(const std::vector<VoiceCommandSpec>& commands) override;
+    void SetVoiceCommandEnabled(const std::string& name, bool enabled) override;
+    void SetLocalCommandsActive(bool active) override;
+    void OnVoiceCommandDetected(std::function<void(const std::string& name)> callback) override;
+
     void EncodeWakeWordData() override;
     bool GetWakeWordOpus(std::vector<uint8_t>& opus) override;
     const std::string& GetLastDetectedWakeWord() const override { return last_detected_wake_word_; }
@@ -51,8 +57,9 @@ public:
 private:
     enum class WakeDetector {
         kNone,
-        kWakeNet,
-        kMultiNet,
+        kEspWakeNet,
+        kEspMultiNet,
+        kXiaozhiWake,
     };
 
     std::string wake_word_model_name_;
@@ -85,7 +92,8 @@ private:
     std::atomic<uint32_t> control_generation_{0};
     WakeDetector wake_detector_ = WakeDetector::kNone;
 
-    std::unique_ptr<CustomWakeWord> custom_wake_word_;
+    std::unique_ptr<EspMultiNet> esp_multinet_;
+    std::unique_ptr<XiaozhiWake> xiaozhi_wake_;
     std::vector<std::string> wake_words_;
     std::string last_detected_wake_word_;
     std::vector<int16_t> input_buffer_;
@@ -93,8 +101,12 @@ private:
     std::mutex input_buffer_mutex_;
 
     std::function<void(const std::string&)> wake_word_detected_callback_;
+    std::function<void(const std::string&)> voice_command_detected_callback_;
     std::function<void(std::vector<int16_t>&&)> output_callback_;
     std::function<void(bool)> vad_state_change_callback_;
+    std::vector<VoiceCommandSpec> voice_commands_;
+    bool local_commands_active_ = false;
+    std::mutex voice_commands_mutex_;
 
     TaskHandle_t wake_word_encode_task_ = nullptr;
     StaticTask_t* wake_word_encode_task_buffer_ = nullptr;
