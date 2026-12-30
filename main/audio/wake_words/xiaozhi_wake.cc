@@ -159,6 +159,10 @@ void ApplyWakeJsonConfig(const cJSON* cfg, XiaozhiWake::AssetsConfig& out,
         cJSON_IsNumber(v) && v->valueint >= 0) {
         dcfg.cooldown_frames = v->valueint;
     }
+    if (const cJSON* v = cJSON_GetObjectItemCaseSensitive(cfg, "prefix_defer_frames");
+        cJSON_IsNumber(v) && v->valueint >= 0) {
+        dcfg.prefix_defer_frames = v->valueint;
+    }
     if (const cJSON* v = cJSON_GetObjectItemCaseSensitive(cfg, "cross_head_alpha");
         cJSON_IsNumber(v)) {
         dcfg.cross_head_alpha = static_cast<float>(v->valuedouble);
