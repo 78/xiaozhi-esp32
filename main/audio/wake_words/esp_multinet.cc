@@ -139,7 +139,16 @@ bool EspMultiNet::Initialize(AudioCodec* codec, srmodel_list_t* models_list) {
     }
 
     multinet_ = esp_mn_handle_from_name(mn_name_);
+    if (multinet_ == nullptr) {
+        ESP_LOGE(TAG, "Failed to get multinet handle for model: %s", mn_name_);
+        return false;
+    }
     multinet_model_data_ = multinet_->create(mn_name_, duration_);
+    if (multinet_model_data_ == nullptr) {
+        ESP_LOGE(TAG, "Failed to create multinet model data for model: %s", mn_name_);
+        multinet_ = nullptr;
+        return false;
+    }
     multinet_->set_det_threshold(multinet_model_data_, threshold_);
     input_buffer_.reserve(multinet_->get_samp_chunksize(multinet_model_data_));
     esp_mn_commands_clear();
@@ -203,7 +212,7 @@ void EspMultiNet::FeedSamples(const int16_t* data, size_t samples, bool mono) {
     }
 
     // If input channels is 2, we need to fetch the left channel data
-    if (!mono && codec_->input_channels() > 1) {
+    if (!mono && codec_ != nullptr && codec_->input_channels() > 1) {
         for (size_t i = 0; i < samples; i += codec_->input_channels()) {
             input_buffer_.push_back(data[i]);
         }
@@ -212,7 +221,10 @@ void EspMultiNet::FeedSamples(const int16_t* data, size_t samples, bool mono) {
     }
 
     int chunksize = multinet_->get_samp_chunksize(multinet_model_data_);
-    while (input_buffer_.size() >= chunksize) {
+    if (chunksize <= 0) {
+        return;
+    }
+    while (input_buffer_.size() >= static_cast<size_t>(chunksize)) {
 #if CONFIG_SEND_WAKE_WORD_DATA
         wake_word_audio_cache_.Store(input_buffer_.data(), chunksize);
 #endif
@@ -221,17 +233,25 @@ void EspMultiNet::FeedSamples(const int16_t* data, size_t samples, bool mono) {
 
         if (mn_state == ESP_MN_STATE_DETECTED) {
             esp_mn_results_t* mn_result = multinet_->get_results(multinet_model_data_);
-            for (int i = 0; i < mn_result->num && running_; i++) {
-                ESP_LOGI(TAG, "Custom wake word detected: command_id=%d, string=%s, prob=%f",
-                         mn_result->command_id[i], mn_result->string, mn_result->prob[i]);
-                auto& command = commands_[mn_result->command_id[i] - 1];
-                if (command.action == "wake") {
-                    last_detected_wake_word_ = command.text;
-                    running_ = false;
-                    input_buffer_.clear();
+            if (mn_result != nullptr) {
+                for (int i = 0; i < mn_result->num && running_; i++) {
+                    int command_id = mn_result->command_id[i];
+                    if (command_id < 1 || static_cast<size_t>(command_id) > commands_.size()) {
+                        ESP_LOGW(TAG, "Ignoring out-of-range multinet command_id=%d (commands=%u)",
+                                 command_id, static_cast<unsigned>(commands_.size()));
+                        continue;
+                    }
+                    ESP_LOGI(TAG, "Custom wake word detected: command_id=%d, string=%s, prob=%f",
+                             command_id, mn_result->string, mn_result->prob[i]);
+                    auto& command = commands_[command_id - 1];
+                    if (command.action == "wake") {
+                        last_detected_wake_word_ = command.text;
+                        running_ = false;
+                        input_buffer_.clear();
 
-                    if (wake_word_detected_callback_) {
-                        wake_word_detected_callback_(last_detected_wake_word_);
+                        if (wake_word_detected_callback_) {
+                            wake_word_detected_callback_(last_detected_wake_word_);
+                        }
                     }
                 }
             }
