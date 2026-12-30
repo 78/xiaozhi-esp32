@@ -1,0 +1,17 @@
+{
+    "language_mode": "auto",
+    "sensitivity_offset": 0,
+    "cross_head_alpha": 0.15,
+    "cooldown_frames": 20,
+    "enable_fuzzy": true,
+    "keywords": [
+        {
+            "text": "你好小智",
+            "tokens": [216, 115, 345, 387]
+        },
+        {
+            "text": "Hey Nova",
+            "tokens": [421, 418, 428, 430, 440, 408]
+        }
+    ]
+}

@@ -325,6 +325,38 @@ private:
 #endif
     }
 
+    void SetActionEmotion(const char* emotion) {
+        if (display_ != nullptr && emotion != nullptr) {
+            display_->SetEmotion(emotion);
+        }
+    }
+
+    void ShowWakeEyes() {
+        if (display_ != nullptr && display_->GetPlayer() != nullptr) {
+            display_->GetPlayer()->StartPlayer("wake", true, 15);
+        }
+    }
+
+    void PerformSway() {
+        dog_action_args_t args = {
+            .repeat_count = 4,
+            .speed = 40,
+            .hold_time_ms = NOT_USE,
+            .angle_offset = 20,
+        };
+        servo_dog_ctrl_send(DOG_STATE_SWAY, &args);
+    }
+
+    void PerformSitDown() {
+        dog_action_args_t args = {
+            .repeat_count = NOT_USE,
+            .speed = 80,
+            .hold_time_ms = 2500,
+            .angle_offset = NOT_USE,
+        };
+        servo_dog_ctrl_send(DOG_STATE_LEAN_BACK, &args);
+    }
+
     void InitializeTools()
     {
         auto& mcp_server = McpServer::GetInstance();
@@ -354,8 +386,9 @@ private:
         
         // 扩展动作控制
         mcp_server.AddTool("self.dog.advanced_control", "机器人的扩展动作。机器人可以做以下扩展动作：\n"
-            "sway_back_forth: 前后摇摆\nlay_down: 趴下\nsway: 左右摇摆\nretract_legs: 收回腿部\n"
-            "shake_hand: 握手\nshake_back_legs: 伸懒腰\njump_forward: 向前跳跃", 
+            "sway_back_forth: 前后摇摆\nlay_down: 趴下\nsit_down: 坐下后仰\nsway: 左右摇摆\n"
+            "retract_legs: 收回腿部\nshake_hand: 握手\nshake_back_legs: 伸懒腰\n"
+            "jump_forward: 向前跳跃\njump_backward: 向后跳跃\nbow: 鞠躬作揖\ndance: 跳舞撒娇\npoke: 前爪戳一戳", 
             PropertyList({
                 Property("action", kPropertyTypeString),
             }), [this](const PropertyList& properties) -> ReturnValue {
@@ -364,11 +397,10 @@ private:
                     servo_dog_ctrl_send(DOG_STATE_SWAY_BACK_FORTH, NULL);
                 } else if (action == "lay_down") {
                     servo_dog_ctrl_send(DOG_STATE_LAY_DOWN, NULL);
+                } else if (action == "sit_down") {
+                    PerformSitDown();
                 } else if (action == "sway") {
-                    dog_action_args_t args = {
-                        .repeat_count = 4,
-                    };
-                    servo_dog_ctrl_send(DOG_STATE_SWAY, &args);
+                    PerformSway();
                 } else if (action == "retract_legs") {
                     servo_dog_ctrl_send(DOG_STATE_RETRACT_LEGS, NULL);
                 } else if (action == "shake_hand") {
@@ -377,6 +409,14 @@ private:
                     servo_dog_ctrl_send(DOG_STATE_SHAKE_BACK_LEGS, NULL);
                 } else if (action == "jump_forward") {
                     servo_dog_ctrl_send(DOG_STATE_JUMP_FORWARD, NULL);
+                } else if (action == "jump_backward") {
+                    servo_dog_ctrl_send(DOG_STATE_JUMP_BACKWARD, NULL);
+                } else if (action == "bow") {
+                    servo_dog_ctrl_send(DOG_STATE_BOW, NULL);
+                } else if (action == "dance") {
+                    servo_dog_ctrl_send(DOG_STATE_BOW_LEAN, NULL);
+                } else if (action == "poke") {
+                    servo_dog_ctrl_send(DOG_STATE_POKE, NULL);
                 } else {
                     return false;
                 }
@@ -415,6 +455,96 @@ private:
         });
     }
 
+    void InitializeVoiceCommands()
+    {
+        auto& app = Application::GetInstance();
+
+        // Battery-powered toy dog: use kHigh sensitivity for snappy local action recall
+        // while keeping AI wake words ("你好小智" / "Hey Nova") at default sensitivity.
+        auto register_cmd = [&app](const char* name, const char* pinyin,
+                                   std::function<void()> callback,
+                                   float extra_offset = 0.0f) {
+            VoiceCommand cmd;
+            cmd.name = name;
+            cmd.pronunciation = pinyin;
+            cmd.sensitivity = VoiceCommandSensitivity::kHigh;
+            cmd.sensitivity_offset = extra_offset;
+            cmd.callback = std::move(callback);
+            app.AddVoiceCommand(std::move(cmd));
+        };
+
+        register_cmd("stand_up", "zhan qi lai", [this]() {
+            servo_dog_ctrl_send(DOG_STATE_IDLE, NULL);
+            ShowWakeEyes();
+        });
+        register_cmd("stop", "ting xia lai", [this]() {
+            servo_dog_ctrl_send(DOG_STATE_IDLE, NULL);
+            ShowWakeEyes();
+        });
+        register_cmd("sit_down", "zuo xia", [this]() {
+            PerformSitDown();
+            SetActionEmotion("happy");
+        });
+        register_cmd("lay_down", "pa xia", [this]() {
+            servo_dog_ctrl_send(DOG_STATE_LAY_DOWN, NULL);
+            SetActionEmotion("relaxed");
+        }, -0.35f);
+        register_cmd("forward", "wang qian zou", [this]() {
+            servo_dog_ctrl_send(DOG_STATE_FORWARD, NULL);
+            SetActionEmotion("happy");
+        });
+        register_cmd("backward", "wang hou tui", [this]() {
+            servo_dog_ctrl_send(DOG_STATE_BACKWARD, NULL);
+            SetActionEmotion("winking");
+        });
+        register_cmd("turn_left", "xiang zuo zhuan", [this]() {
+            servo_dog_ctrl_send(DOG_STATE_TURN_LEFT, NULL);
+            SetActionEmotion("winking");
+        });
+        register_cmd("turn_right", "xiang you zhuan", [this]() {
+            servo_dog_ctrl_send(DOG_STATE_TURN_RIGHT, NULL);
+            SetActionEmotion("winking");
+        });
+        register_cmd("shake_hand", "wo shou", [this]() {
+            servo_dog_ctrl_send(DOG_STATE_SHAKE_HAND, NULL);
+            SetActionEmotion("happy");
+        });
+        register_cmd("stretch", "shen lan yao", [this]() {
+            servo_dog_ctrl_send(DOG_STATE_SHAKE_BACK_LEGS, NULL);
+            SetActionEmotion("relaxed");
+        }, -0.10f);
+        register_cmd("jump", "tiao yi xia", [this]() {
+            servo_dog_ctrl_send(DOG_STATE_JUMP_FORWARD, NULL);
+            SetActionEmotion("surprised");
+        });
+        register_cmd("sway", "yao yi yao", [this]() {
+            PerformSway();
+            SetActionEmotion("winking");
+        });
+        register_cmd("bow", "ju ge gong", [this]() {
+            servo_dog_ctrl_send(DOG_STATE_BOW, NULL);
+            SetActionEmotion("happy");
+        });
+        register_cmd("dance", "tiao ge wu", [this]() {
+            servo_dog_ctrl_send(DOG_STATE_BOW_LEAN, NULL);
+            SetActionEmotion("happy");
+        });
+        register_cmd("retract_legs", "shou qi tui", [this]() {
+            servo_dog_ctrl_send(DOG_STATE_RETRACT_LEGS, NULL);
+            SetActionEmotion("relaxed");
+        });
+        register_cmd("light_on", "da kai deng", [this]() {
+            SetLedColor(0xFF, 0xFF, 0xFF);
+            led_on_ = true;
+            SetActionEmotion("happy");
+        });
+        register_cmd("light_off", "guan bi deng", [this]() {
+            SetLedColor(0x00, 0x00, 0x00);
+            led_on_ = false;
+            SetActionEmotion("relaxed");
+        });
+    }
+
 public:
     EspHi() : boot_button_(BOOT_BUTTON_GPIO),
         audio_wake_button_(AUDIO_WAKE_BUTTON_GPIO),
@@ -425,6 +555,7 @@ public:
         InitializeSpi();
         InitializeLcdDisplay();
         InitializeTools();
+        InitializeVoiceCommands();
     }
 
     virtual AudioCodec* GetAudioCodec() override
