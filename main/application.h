@@ -202,6 +202,8 @@ private:
     void HandleActivationDoneEvent();
     void HandleWakeWordDetectedEvent();
     void SyncVoiceCommands(bool skip_if_empty = false);
+    bool HasVoiceCommands();
+    static bool IsLocalVoiceCommandState(DeviceState state);
     void HandleVoiceCommand(const std::string& name);
     void ContinueOpenAudioChannel(ListeningMode mode);
     void BeginWakeWordInvoke(const std::string& wake_word);

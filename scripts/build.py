@@ -354,6 +354,18 @@ def _board_supports_wake_word(
     return assignments.get("CONFIG_SPIRAM") == "y"
 
 
+def _board_default_wake_word(sdkconfig_append: list[str]) -> Optional[str]:
+    """Return a board's explicit default wake-word model if declared in sdkconfig_append."""
+    assignments = _sdkconfig_assignments(sdkconfig_append)
+    if assignments.get("CONFIG_USE_XIAOZHI_WAKE") == "y":
+        return (
+            "xzwake_small"
+            if assignments.get("CONFIG_XIAOZHI_WAKE_MODEL_SMALL") == "y"
+            else "xzwake_tiny"
+        )
+    return None
+
+
 def _wake_word_sdkconfig_options(
     wake_word: str,
     target: str,
@@ -1763,7 +1775,7 @@ def build_board(
         if requested_wake_word is None:
             requested_wake_word = "disabled"
             if wake_word_supported:
-                requested_wake_word = (
+                requested_wake_word = _board_default_wake_word(sdkconfig_append) or (
                     "nihaoxiaozhi" if selected_language in {"zh-CN", "zh-TW"} else "hiesp"
                 )
         (

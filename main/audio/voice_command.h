@@ -6,6 +6,24 @@
 #include <string>
 #include <vector>
 
+enum class VoiceCommandSensitivity {
+    kLow,     // Stricter (+0.35f) — fewer false triggers in noisy environments
+    kNormal,  // Default calibrated threshold (0.0f)
+    kHigh,    // More sensitive (-1.15f) — snappy recall for interactive toys/devices
+};
+
+inline float VoiceCommandSensitivityOffset(VoiceCommandSensitivity sensitivity) {
+    switch (sensitivity) {
+        case VoiceCommandSensitivity::kLow:
+            return 0.35f;
+        case VoiceCommandSensitivity::kHigh:
+            return -1.15f;
+        case VoiceCommandSensitivity::kNormal:
+        default:
+            return 0.0f;
+    }
+}
+
 struct VoiceCommandSpec {
     std::string name;
     std::string pronunciation;
@@ -26,8 +44,11 @@ struct VoiceCommand {
     // Optional direct Uni448 token IDs; takes precedence over `pronunciation` when non-empty.
     std::vector<uint16_t> tokens;
 
-    // Per-command sensitivity offset added to the threshold:
-    //   0.0f  = default auto-calibrated threshold
+    // Coarse sensitivity preset (defaults to kNormal). Combined with `sensitivity_offset`.
+    VoiceCommandSensitivity sensitivity = VoiceCommandSensitivity::kNormal;
+
+    // Optional fine-grained offset added on top of `sensitivity`:
+    //   0.0f  = preset default
     //  <0.0f  = more sensitive (easier to trigger, e.g. -0.3f)
     //  >0.0f  = stricter (fewer false triggers, e.g. +0.3f)
     float sensitivity_offset = 0.0f;
@@ -42,7 +63,9 @@ struct VoiceCommand {
     std::function<void()> callback;
 
     VoiceCommandSpec ToSpec() const {
-        return {name, pronunciation, tokens, sensitivity_offset, threshold, enabled};
+        return {name,      pronunciation,
+                tokens,    VoiceCommandSensitivityOffset(sensitivity) + sensitivity_offset,
+                threshold, enabled};
     }
 };
 

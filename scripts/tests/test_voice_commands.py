@@ -74,6 +74,8 @@ public:
     void RemoveVoiceCommand(const std::string& name);
     void SetVoiceCommandEnabled(const std::string& name, bool enabled);
     void SyncVoiceCommands(bool skip_if_empty = false);
+    bool HasVoiceCommands();
+    static bool IsLocalVoiceCommandState(DeviceState state);
     void HandleVoiceCommand(const std::string& name);
 };
 
@@ -107,19 +109,46 @@ int main() {
     assert(app.audio_service_.last_specs.size() == 2);
     assert(app.audio_service_.last_specs[0].name == "sit_down");
     assert(app.audio_service_.last_specs[0].sensitivity_offset == -0.25f);
+    assert(app.audio_service_.last_specs[1].sensitivity_offset == 0.0f);
 
-    // Idle state executes registered callback.
-    app.state_ = kDeviceStateIdle;
+    // Coarse sensitivity presets (kLow / kNormal / kHigh) combine cleanly with fine offset.
+    app.AddVoiceCommand({
+        .name = "high_cmd",
+        .pronunciation = "pa xia",
+        .sensitivity = VoiceCommandSensitivity::kHigh,
+        .sensitivity_offset = -0.35f,
+    });
+    app.AddVoiceCommand({
+        .name = "low_cmd",
+        .pronunciation = "guan bi deng",
+        .sensitivity = VoiceCommandSensitivity::kLow,
+    });
+    assert(app.audio_service_.last_specs[2].sensitivity_offset == -1.50f);
+    assert(app.audio_service_.last_specs[3].sensitivity_offset == 0.35f);
+    app.RemoveVoiceCommand("high_cmd");
+    app.RemoveVoiceCommand("low_cmd");
+    assert(app.audio_service_.last_specs.size() == 2);
+
+    // Idle and offline standby states execute registered callbacks.
+    app.state_ = kDeviceStateStarting;
     app.HandleVoiceCommand("sit_down");
     assert(sit_count == 1);
+    app.state_ = kDeviceStateWifiConfiguring;
+    app.HandleVoiceCommand("sit_down");
+    assert(sit_count == 2);
+    app.state_ = kDeviceStateIdle;
+    app.HandleVoiceCommand("sit_down");
+    assert(sit_count == 3);
 
-    // Active AI chat states block local voice commands (mutually exclusive).
+    // Active AI chat, activation, upgrading, and audio testing states block local voice commands.
     for (DeviceState busy : {kDeviceStateConnecting, kDeviceStateListening,
-                             kDeviceStateSpeaking, kDeviceStateNotifying}) {
+                             kDeviceStateSpeaking, kDeviceStateNotifying,
+                             kDeviceStateActivating, kDeviceStateUpgrading,
+                             kDeviceStateAudioTesting}) {
         app.state_ = busy;
         app.HandleVoiceCommand("sit_down");
     }
-    assert(sit_count == 1);
+    assert(sit_count == 3);
 
     // Disabling a command prevents execution even in idle, and propagates to AudioService.
     app.state_ = kDeviceStateIdle;
@@ -127,12 +156,12 @@ int main() {
     assert(app.audio_service_.last_toggle_name == "sit_down");
     assert(!app.audio_service_.last_toggle_enabled);
     app.HandleVoiceCommand("sit_down");
-    assert(sit_count == 1);
+    assert(sit_count == 3);
 
     // Re-enabling restores execution.
     app.SetVoiceCommandEnabled("sit_down", true);
     app.HandleVoiceCommand("sit_down");
-    assert(sit_count == 2);
+    assert(sit_count == 4);
 
     // Re-registering an existing name replaces in-place without duplicating.
     int sit_v2 = 0;
@@ -143,7 +172,7 @@ int main() {
     });
     assert(app.audio_service_.last_specs.size() == 2);
     app.HandleVoiceCommand("sit_down");
-    assert(sit_count == 2 && sit_v2 == 1);
+    assert(sit_count == 4 && sit_v2 == 1);
 
     // Removing a command syncs updated list and prevents subsequent dispatch.
     app.RemoveVoiceCommand("forward");
@@ -188,15 +217,17 @@ class VoiceCommandTests(unittest.TestCase):
                 "void Application::RemoveVoiceCommand(const std::string& name)",
                 "void Application::SetVoiceCommandEnabled(const std::string& name, bool enabled)",
                 "void Application::SyncVoiceCommands(bool skip_if_empty)",
+                "bool Application::HasVoiceCommands()",
+                "bool Application::IsLocalVoiceCommandState(DeviceState state)",
                 "void Application::HandleVoiceCommand(const std::string& name)",
             )
         )
         self.compile_and_run(PRELUDE + methods + SCENARIOS)
 
-    def test_state_listener_gates_local_commands_to_idle(self):
+    def test_state_listener_gates_local_commands_to_standby_states(self):
         app_src = (ROOT / "main/application.cc").read_text(encoding="utf-8")
         self.assertIn(
-            "audio_service_.SetLocalCommandsActive(new_state == kDeviceStateIdle);",
+            "audio_service_.SetLocalCommandsActive(IsLocalVoiceCommandState(new_state));",
             app_src,
         )
 

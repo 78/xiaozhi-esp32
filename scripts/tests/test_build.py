@@ -1777,17 +1777,30 @@ class LanguageBuildTests(unittest.TestCase):
                         validate.assert_any_call([expected.split("=", 1)[0]], "--language")
                         models = [item for item in fragment if item.startswith("CONFIG_SR_WN_")]
                         if variant["wake_word_supported"]:
-                            chinese = language in {"zh-CN", "zh-TW"}
-                            if target in {"esp32c3", "esp32c5", "esp32c6"}:
-                                model = "WN9S_NIHAOXIAOZHI" if chinese else "WN9S_HIESP"
+                            if "CONFIG_USE_XIAOZHI_WAKE=y" in fragment:
+                                model_sym = (
+                                    "CONFIG_XIAOZHI_WAKE_MODEL_SMALL"
+                                    if "CONFIG_XIAOZHI_WAKE_MODEL_SMALL=y" in fragment
+                                    else "CONFIG_XIAOZHI_WAKE_MODEL_TINY"
+                                )
+                                self.assertEqual(models, [])
+                                self.assertIn(f"{model_sym}=y", fragment)
+                                validate.assert_any_call(
+                                    ["CONFIG_USE_XIAOZHI_WAKE", model_sym],
+                                    "--wake-word",
+                                )
                             else:
-                                model = "WN9_NIHAOXIAOZHI_TTS" if chinese else "WN9_HIESP"
-                            self.assertEqual(models, [f"CONFIG_SR_WN_{model}=y"])
-                            validate.assert_any_call(
-                                ["CONFIG_USE_AFE_WAKE_WORD" if target in {"esp32s3", "esp32s31", "esp32p4"}
-                                 else "CONFIG_USE_ESP_WAKE_WORD", f"CONFIG_SR_WN_{model}"],
-                                "--wake-word",
-                            )
+                                chinese = language in {"zh-CN", "zh-TW"}
+                                if target in {"esp32c3", "esp32c5", "esp32c6"}:
+                                    model = "WN9S_NIHAOXIAOZHI" if chinese else "WN9S_HIESP"
+                                else:
+                                    model = "WN9_NIHAOXIAOZHI_TTS" if chinese else "WN9_HIESP"
+                                self.assertEqual(models, [f"CONFIG_SR_WN_{model}=y"])
+                                validate.assert_any_call(
+                                    ["CONFIG_USE_AFE_WAKE_WORD" if target in {"esp32s3", "esp32s31", "esp32p4"}
+                                     else "CONFIG_USE_ESP_WAKE_WORD", f"CONFIG_SR_WN_{model}"],
+                                    "--wake-word",
+                                )
                         else:
                             self.assertEqual(models, [])
                             self.assertIn("CONFIG_WAKE_WORD_DISABLED=y", fragment)

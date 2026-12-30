@@ -133,7 +133,7 @@ void Application::Initialize() {
         notify_player_.OnPlaybackProgress(playback_id, media_position_ms);
     };
     audio_service_.SetCallbacks(callbacks);
-    audio_service_.SetLocalCommandsActive(GetDeviceState() == kDeviceStateIdle);
+    audio_service_.SetLocalCommandsActive(IsLocalVoiceCommandState(GetDeviceState()));
     SyncVoiceCommands(true);
 
     // Load local fonts, images and speech models before starting the network. A pending
@@ -142,12 +142,16 @@ void Application::Initialize() {
         Settings settings("assets", false);
         if (settings.GetString("download_url").empty()) {
             CheckAssetsVersion();
+            if (HasVoiceCommands() && IsLocalVoiceCommandState(GetDeviceState())) {
+                audio_service_.SetLocalCommandsActive(true);
+                audio_service_.EnableWakeWordDetection(true);
+            }
         }
     }
 
     // Add state change listeners
     state_machine_.AddStateChangeListener([this](DeviceState old_state, DeviceState new_state) {
-        audio_service_.SetLocalCommandsActive(new_state == kDeviceStateIdle);
+        audio_service_.SetLocalCommandsActive(IsLocalVoiceCommandState(new_state));
         xEventGroupSetBits(event_group_, MAIN_EVENT_STATE_CHANGED);
     });
 
@@ -355,6 +359,12 @@ void Application::HandleNetworkConnectedEvent() {
         if (activation_task_handle_ != nullptr) {
             ESP_LOGW(TAG, "Activation task already running");
             return;
+        }
+        // Pause and release standalone wake-word buffers before OTA/TLS activation
+        // to keep peak SRAM low on no-PSRAM targets; Idle restores them when ready.
+        if (audio_service_.IsWakeWordRunning()) {
+            audio_service_.EnableWakeWordDetection(false);
+            audio_service_.ReleaseWakeWordResources();
         }
 
         xTaskCreate(
@@ -1133,11 +1143,16 @@ void Application::OnAudioTestingTick(uint32_t session) {
 }
 
 void Application::HandleWakeWordDetectedEvent() {
+    auto state = GetDeviceState();
     if (!protocol_) {
+        ESP_LOGI(TAG, "Wake word ignored while offline (state: %d)", static_cast<int>(state));
+        if (HasVoiceCommands() && IsLocalVoiceCommandState(state)) {
+            audio_service_.PlaySound(Lang::Sounds::OGG_EXCLAMATION);
+            audio_service_.EnableWakeWordDetection(true);
+        }
         return;
     }
 
-    auto state = GetDeviceState();
     auto wake_word = audio_service_.GetLastWakeWord();
     ESP_LOGI(TAG, "Wake word detected: %s (state: %d)", wake_word.c_str(), (int)state);
 
@@ -1290,6 +1305,10 @@ void Application::HandleStateChangedEvent() {
             audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
             break;
         case kDeviceStateWifiConfiguring:
+            audio_service_.EnableVoiceProcessing(false);
+            audio_service_.EnableWakeWordDetection(HasVoiceCommands());
+            break;
+        case kDeviceStateAudioTesting:
             audio_service_.EnableVoiceProcessing(false);
             audio_service_.EnableWakeWordDetection(false);
             break;
@@ -1660,8 +1679,18 @@ void Application::SyncVoiceCommands(bool skip_if_empty) {
     audio_service_.SetVoiceCommands(specs);
 }
 
+bool Application::HasVoiceCommands() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return !voice_commands_.empty();
+}
+
+bool Application::IsLocalVoiceCommandState(DeviceState state) {
+    return state == kDeviceStateIdle || state == kDeviceStateStarting ||
+           state == kDeviceStateWifiConfiguring;
+}
+
 void Application::HandleVoiceCommand(const std::string& name) {
-    if (GetDeviceState() != kDeviceStateIdle) {
+    if (!IsLocalVoiceCommandState(GetDeviceState())) {
         ESP_LOGD(TAG, "Ignoring local voice command '%s' in state %d", name.c_str(),
                  static_cast<int>(GetDeviceState()));
         return;

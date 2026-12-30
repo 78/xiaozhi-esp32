@@ -155,6 +155,10 @@ void ApplyWakeJsonConfig(const cJSON* cfg, XiaozhiWake::AssetsConfig& out,
     if (const cJSON* v = cJSON_GetObjectItemCaseSensitive(cfg, "min_pcm_peak"); cJSON_IsNumber(v)) {
         out.wake_cfg.min_pcm_peak = (v->valueint > 0) ? v->valueint : 0;
     }
+    if (const cJSON* v = cJSON_GetObjectItemCaseSensitive(cfg, "cooldown_frames");
+        cJSON_IsNumber(v) && v->valueint >= 0) {
+        dcfg.cooldown_frames = v->valueint;
+    }
     if (const cJSON* v = cJSON_GetObjectItemCaseSensitive(cfg, "cross_head_alpha");
         cJSON_IsNumber(v)) {
         dcfg.cross_head_alpha = static_cast<float>(v->valuedouble);
@@ -366,6 +370,7 @@ bool XiaozhiWake::InitializeWithConfig(AudioCodec* codec, const AssetsConfig& co
     const auto* raw_hdr = static_cast<const xz_wake_model_header_t*>(active_blob);
     if (config.model_size >= sizeof(xz_wake_model_header_t) && raw_hdr->ch < 96) {
         eff_cfg.decoder.en_min_token_floor = -6.2f;
+        eff_cfg.decoder.zh3_min_token_floor = -5.0f;
         if (!config.has_cross_head_alpha) {
             eff_cfg.decoder.cross_head_alpha = 0.35f;
         }
