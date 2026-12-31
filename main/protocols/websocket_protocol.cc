@@ -78,7 +78,9 @@ bool WebsocketProtocol::IsAudioChannelOpened() const {
 
 void WebsocketProtocol::CloseAudioChannel(bool send_goodbye) {
     (void)send_goodbye;  // Websocket doesn't need to send goodbye message
+    awaiting_hello_ = false;
     websocket_.reset();
+    xEventGroupClearBits(event_group_handle_, WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT);
 }
 
 bool WebsocketProtocol::OpenAudioChannel() {
@@ -91,11 +93,15 @@ bool WebsocketProtocol::OpenAudioChannel() {
     }
 
     error_occurred_ = false;
+    session_id_.clear();
+    awaiting_hello_ = true;
+    xEventGroupClearBits(event_group_handle_, WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT);
 
     auto network = Board::GetInstance().GetNetwork();
     websocket_ = network->CreateWebSocket(1);
     if (websocket_ == nullptr) {
         ESP_LOGE(TAG, "Failed to create websocket");
+        awaiting_hello_ = false;
         return false;
     }
 
@@ -186,6 +192,8 @@ bool WebsocketProtocol::OpenAudioChannel() {
     if (auto connected = websocket_->Connect(url.c_str()); !connected) {
         ESP_LOGE(TAG, "Failed to connect to websocket server: %s",
                  connected.error().ToString().c_str());
+        awaiting_hello_ = false;
+        websocket_.reset();
         SetError(Lang::Strings::SERVER_NOT_CONNECTED, url);
         return false;
     }
@@ -193,6 +201,8 @@ bool WebsocketProtocol::OpenAudioChannel() {
     // Send hello message to describe the client
     auto message = GetHelloMessage();
     if (!SendText(message)) {
+        awaiting_hello_ = false;
+        websocket_.reset();
         return false;
     }
 
@@ -200,8 +210,10 @@ bool WebsocketProtocol::OpenAudioChannel() {
     EventBits_t bits =
         xEventGroupWaitBits(event_group_handle_, WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT, pdTRUE,
                             pdFALSE, pdMS_TO_TICKS(10000));
+    awaiting_hello_ = false;
     if (!(bits & WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT)) {
         ESP_LOGE(TAG, "Failed to receive server hello");
+        websocket_.reset();
         SetError(Lang::Strings::SERVER_TIMEOUT);
         return false;
     }
@@ -234,6 +246,9 @@ std::string WebsocketProtocol::GetHelloMessage() {
 }
 
 void WebsocketProtocol::ParseServerHello(const cJSON* root) {
+    if (!awaiting_hello_.load()) {
+        return;
+    }
     auto transport = cJSON_GetObjectItem(root, "transport");
     if (!cJSON_IsString(transport)) {
         ESP_LOGE(TAG, "Missing or non-string transport in server hello");
@@ -262,5 +277,8 @@ void WebsocketProtocol::ParseServerHello(const cJSON* root) {
         }
     }
 
+    if (!awaiting_hello_.exchange(false)) {
+        return;
+    }
     xEventGroupSetBits(event_group_handle_, WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT);
 }
