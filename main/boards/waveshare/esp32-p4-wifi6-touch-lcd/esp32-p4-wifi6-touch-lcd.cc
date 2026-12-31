@@ -31,9 +31,13 @@
 #include "config.h"
 #include "lcd_init_cmds.h"
 
-#include <esp_log.h>
 #include <driver/i2c_master.h>
+#include <esp_err.h>
+#include <esp_lcd_panel_io.h>
+#include <esp_log.h>
 #include <esp_lvgl_port.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #include "esp_lcd_touch_gt911.h"
 #define TAG "WaveshareEsp32p4"
 
@@ -124,7 +128,7 @@ private:
             .chan_id = MIPI_DSI_PHY_PWR_LDO_CHAN,
             .voltage_mv = MIPI_DSI_PHY_PWR_LDO_VOLTAGE_MV,
         };
-        esp_ldo_acquire_channel(&ldo_cfg, &phy_pwr_chan);
+        ESP_ERROR_CHECK(esp_ldo_acquire_channel(&ldo_cfg, &phy_pwr_chan));
         ESP_LOGI(TAG, "MIPI DSI PHY Powered on");
 #endif // BSP_MIPI_DSI_PHY_PWR_LDO_CHAN > 0
 
@@ -142,7 +146,7 @@ private:
             .num_data_lanes = 2,
             .lane_bit_rate_mbps = LCD_MIPI_DSI_LANE_BITRATE_MBPS,
         };
-        esp_lcd_new_dsi_bus(&bus_config, &mipi_dsi_bus);
+        ESP_ERROR_CHECK(esp_lcd_new_dsi_bus(&bus_config, &mipi_dsi_bus));
 
         ESP_LOGI(TAG, "Install MIPI DSI LCD control panel");
         // we use DBI interface to send LCD commands and parameters
@@ -151,7 +155,7 @@ private:
             .lcd_cmd_bits = 8,
             .lcd_param_bits = 8,
         };
-        esp_lcd_new_panel_io_dbi(mipi_dsi_bus, &dbi_config, &io);
+        ESP_ERROR_CHECK(esp_lcd_new_panel_io_dbi(mipi_dsi_bus, &dbi_config, &io));
 #if CONFIG_BOARD_TYPE_WAVESHARE_ESP32_P4_WIFI6_TOUCH_LCD_4B
         esp_lcd_dpi_panel_config_t dpi_config = {
             .dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_DEFAULT,
@@ -187,7 +191,7 @@ private:
             .reset_gpio_num = PIN_NUM_LCD_RST,
             .vendor_config = &vendor_config,
         };
-        esp_lcd_new_panel_st7703(io, &lcd_dev_config, &disp_panel);
+        ESP_ERROR_CHECK(esp_lcd_new_panel_st7703(io, &lcd_dev_config, &disp_panel));
 #elif CONFIG_BOARD_TYPE_WAVESHARE_ESP32_P4_WIFI6_TOUCH_LCD_4_3
     esp_lcd_dpi_panel_config_t dpi_config = {                                                 
         .dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_DEFAULT,  
@@ -225,7 +229,7 @@ private:
             .reset_gpio_num = PIN_NUM_LCD_RST,
             .vendor_config = &vendor_config,
     };
-    esp_lcd_new_panel_st7701(io, &lcd_dev_config, &disp_panel);
+    ESP_ERROR_CHECK(esp_lcd_new_panel_st7701(io, &lcd_dev_config, &disp_panel));
 #elif CONFIG_BOARD_TYPE_WAVESHARE_ESP32_P4_WIFI6_TOUCH_LCD_5
         esp_lcd_dpi_panel_config_t dpi_config = {
             .dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_DEFAULT,
@@ -261,7 +265,7 @@ private:
                 .reset_active_high = true,
             },
         };
-        esp_lcd_new_panel_hx8394(io, &lcd_dev_config, &disp_panel);
+        ESP_ERROR_CHECK(esp_lcd_new_panel_hx8394(io, &lcd_dev_config, &disp_panel));
 #elif CONFIG_BOARD_TYPE_WAVESHARE_ESP32_P4_WIFI6_TOUCH_LCD_7B
     esp_lcd_dpi_panel_config_t dpi_config = {
             .dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_DEFAULT,
@@ -293,7 +297,7 @@ private:
             .reset_gpio_num = PIN_NUM_LCD_RST,
             .vendor_config = &vendor_config,
         };
-        esp_lcd_new_panel_ek79007(io, &lcd_dev_config, &disp_panel);
+        ESP_ERROR_CHECK(esp_lcd_new_panel_ek79007(io, &lcd_dev_config, &disp_panel));
 #elif CONFIG_BOARD_TYPE_WAVESHARE_ESP32_P4_WIFI6_TOUCH_LCD_3_4C || CONFIG_BOARD_TYPE_WAVESHARE_ESP32_P4_WIFI6_TOUCH_LCD_4C
     esp_lcd_dpi_panel_config_t dpi_config = {
             .dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_DEFAULT,
@@ -328,7 +332,7 @@ private:
             .reset_gpio_num = PIN_NUM_LCD_RST,
             .vendor_config = &vendor_config,
         };
-        esp_lcd_new_panel_jd9365(io, &lcd_dev_config, &disp_panel);
+        ESP_ERROR_CHECK(esp_lcd_new_panel_jd9365(io, &lcd_dev_config, &disp_panel));
 #elif CONFIG_BOARD_TYPE_WAVESHARE_ESP32_P4_WIFI6_TOUCH_LCD_8    || CONFIG_BOARD_TYPE_WAVESHARE_ESP32_P4_WIFI6_TOUCH_LCD_10_1
     esp_lcd_dpi_panel_config_t dpi_config = {
             .dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_DEFAULT,
@@ -363,7 +367,7 @@ private:
             .reset_gpio_num = PIN_NUM_LCD_RST,
             .vendor_config = &vendor_config,
         };
-        esp_lcd_new_panel_jd9365(io, &lcd_dev_config, &disp_panel);
+        ESP_ERROR_CHECK(esp_lcd_new_panel_jd9365(io, &lcd_dev_config, &disp_panel));
 #elif CONFIG_BOARD_TYPE_WAVESHARE_ESP32_P4_WIFI6_TOUCH_LCD_7
     esp_lcd_dpi_panel_config_t dpi_config = {
             .dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_DEFAULT,
@@ -398,10 +402,10 @@ private:
             .reset_gpio_num = PIN_NUM_LCD_RST,
             .vendor_config = &vendor_config,
         };
-        esp_lcd_new_panel_ili9881c(io, &lcd_dev_config, &disp_panel);
+        ESP_ERROR_CHECK(esp_lcd_new_panel_ili9881c(io, &lcd_dev_config, &disp_panel));
 #endif
-        esp_lcd_panel_reset(disp_panel);
-        esp_lcd_panel_init(disp_panel);
+        ESP_ERROR_CHECK(esp_lcd_panel_reset(disp_panel));
+        ESP_ERROR_CHECK(esp_lcd_panel_init(disp_panel));
 
 #if CUSTOM_LCDDISPLAY
         display_ = new CustomLcdDisplay(io, disp_panel);
@@ -410,58 +414,104 @@ private:
                                        DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
 #endif
     }
-    void InitializeTouch()
-    {
-        esp_lcd_touch_handle_t tp;
-        esp_lcd_touch_config_t tp_cfg = {
+    void InitializeTouch() {
+        lv_display_t* lv_disp = lv_display_get_default();
+        if (lv_disp == nullptr) {
+            ESP_LOGW(TAG, "Skip touch init: LVGL display is not initialized");
+            return;
+        }
+
+        const esp_lcd_touch_config_t tp_cfg = {
             .x_max = DISPLAY_WIDTH,
             .y_max = DISPLAY_HEIGHT,
             .rst_gpio_num = GPIO_NUM_NC,
             .int_gpio_num = GPIO_NUM_NC,
-            .levels = {
-                .reset = 0,
-                .interrupt = 0,
-            },
-            .flags = {
-                .swap_xy = 0,
-                .mirror_x = 0,
-                .mirror_y = 0,
-            },
-        };
-        esp_lcd_panel_io_handle_t tp_io_handle = NULL;
-        esp_lcd_panel_io_i2c_config_t tp_io_config = {
-            .dev_addr = ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS, 
-            .control_phase_bytes = 1,
-            .dc_bit_offset = 0,
-            .lcd_cmd_bits = 16,                            
+            .levels =
+                {
+                    .reset = 0,
+                    .interrupt = 0,
+                },
             .flags =
-            {
-                .disable_control_phase = 1,
+                {
+                    .swap_xy = 0,
+                    .mirror_x = 0,
+                    .mirror_y = 0,
+                },
+        };
+
+        // GT911 shares PIN_NUM_LCD_RST and has no dedicated RST/INT wiring to the SoC, so it may
+        // still be booting right after panel reset. Retry a few times and continue without touch
+        // on failure so a touch glitch cannot abort boot before backlight/audio initialization.
+        constexpr int kTouchInitAttempts = 3;
+        constexpr uint32_t kTouchInitRetryDelayMs = 100;
+
+        for (int attempt = 1; attempt <= kTouchInitAttempts; ++attempt) {
+            if (attempt > 1) {
+                vTaskDelay(pdMS_TO_TICKS(kTouchInitRetryDelayMs));
             }
-	    };
-	    if (ESP_OK == i2c_device_probe(ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS)) {
-            ESP_LOGI(TAG, "Touch panel found at address 0x%02X", ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS);
-        } else if (ESP_OK == i2c_device_probe(ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS_BACKUP)) {
-            ESP_LOGI(TAG, "Touch panel found at address 0x%02X", ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS_BACKUP);
-            tp_io_config.dev_addr = ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS_BACKUP;
-        } else {
-            ESP_LOGE(TAG, "Touch panel not found on I2C bus");
-            ESP_LOGE(TAG, "Tried addresses: 0x%02X and 0x%02X", 
-                     ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS, 
-                     ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS_BACKUP);
+
+            esp_lcd_panel_io_i2c_config_t tp_io_config = {
+                .dev_addr = ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS,
+                .control_phase_bytes = 1,
+                .dc_bit_offset = 0,
+                .lcd_cmd_bits = 16,
+                .flags =
+                    {
+                        .disable_control_phase = 1,
+                    },
+            };
+            tp_io_config.scl_speed_hz = 400 * 1000;
+
+            if (ESP_OK == i2c_device_probe(ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS)) {
+                ESP_LOGI(TAG, "Touch panel found at address 0x%02X",
+                         ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS);
+            } else if (ESP_OK == i2c_device_probe(ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS_BACKUP)) {
+                ESP_LOGI(TAG, "Touch panel found at address 0x%02X",
+                         ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS_BACKUP);
+                tp_io_config.dev_addr = ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS_BACKUP;
+            } else {
+                ESP_LOGW(TAG,
+                         "Touch panel not found on I2C bus (attempt %d/%d, tried 0x%02X/0x%02X)",
+                         attempt, kTouchInitAttempts, ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS,
+                         ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS_BACKUP);
+                continue;
+            }
+
+            esp_lcd_panel_io_handle_t tp_io_handle = nullptr;
+            esp_err_t ret = esp_lcd_new_panel_io_i2c(i2c_bus_, &tp_io_config, &tp_io_handle);
+            if (ret != ESP_OK) {
+                ESP_LOGW(TAG, "Create touch I2C panel IO failed (attempt %d/%d): %s", attempt,
+                         kTouchInitAttempts, esp_err_to_name(ret));
+                continue;
+            }
+
+            esp_lcd_touch_handle_t tp = nullptr;
+            ESP_LOGI(TAG, "Initialize touch controller");
+            ret = esp_lcd_touch_new_i2c_gt911(tp_io_handle, &tp_cfg, &tp);
+            if (ret != ESP_OK) {
+                ESP_LOGW(TAG, "Touch controller init failed (attempt %d/%d): %s", attempt,
+                         kTouchInitAttempts, esp_err_to_name(ret));
+                esp_lcd_panel_io_del(tp_io_handle);
+                continue;
+            }
+
+            const lvgl_port_touch_cfg_t touch_cfg = {
+                .disp = lv_disp,
+                .handle = tp,
+            };
+            if (lvgl_port_add_touch(&touch_cfg) == nullptr) {
+                ESP_LOGW(TAG, "Failed to register touch device with LVGL");
+                esp_lcd_touch_del(tp);
+                esp_lcd_panel_io_del(tp_io_handle);
+                return;
+            }
+            ESP_LOGI(TAG, "Touch panel initialized successfully");
             return;
         }
 
-        tp_io_config.scl_speed_hz = 400 * 1000;
-        ESP_ERROR_CHECK(esp_lcd_new_panel_io_i2c(i2c_bus_, &tp_io_config, &tp_io_handle));
-        ESP_LOGI(TAG, "Initialize touch controller");
-        ESP_ERROR_CHECK(esp_lcd_touch_new_i2c_gt911(tp_io_handle, &tp_cfg, &tp));
-        const lvgl_port_touch_cfg_t touch_cfg = {
-            .disp = lv_display_get_default(),
-            .handle = tp,
-        };
-        lvgl_port_add_touch(&touch_cfg);
-        ESP_LOGI(TAG, "Touch panel initialized successfully");
+        ESP_LOGW(TAG,
+                 "Touch panel initialization failed after %d attempts, continuing without touch",
+                 kTouchInitAttempts);
     }
     void InitializeCamera() {
         esp_video_init_csi_config_t base_csi_config = {
@@ -493,10 +543,11 @@ private:
     }
 
 public:
-    WaveshareEsp32p4() :
-        boot_button_(BOOT_BUTTON_GPIO) {
-        InitializeCodecI2c();
+    WaveshareEsp32p4() : boot_button_(BOOT_BUTTON_GPIO) {
         InitializeLCD();
+        // Bring up I2C only after LCD reset: GT911 shares PIN_NUM_LCD_RST and can fail to
+        // answer when the I2C bus is already active during its boot sequence.
+        InitializeCodecI2c();
         InitializeTouch();
         InitializeCamera();
         InitializeButtons();
