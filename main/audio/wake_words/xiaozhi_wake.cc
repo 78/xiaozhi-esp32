@@ -425,10 +425,15 @@ bool XiaozhiWake::InitializeWithConfig(AudioCodec* codec, const AssetsConfig& co
         return false;
     }
 
+    const xz_wake_model_header_t* hdr = xz_wake_model_header(&wake_);
+    const int is_tiny = (hdr != nullptr && hdr->ch < 96) ? 1 : 0;
     size_t kw_bytes = 0;
     slots_.reserve(config.keywords.size());
     for (const auto& kw : config.keywords) {
         const int nt = static_cast<int>(kw.tokens.size());
+        const float thr = (kw.threshold > -90.0f)
+                              ? kw.threshold
+                              : xz_wake_recommend_threshold(kw.tokens.data(), nt, is_tiny);
         bool ok = false;
         if (!kw.alt_tokens.empty()) {
             uint16_t alt_buf[XZ_WAKE_MAX_KW_TOKENS * XZ_WAKE_MAX_ALT_TOKENS] = {};
@@ -445,12 +450,11 @@ bool XiaozhiWake::InitializeWithConfig(AudioCodec* codec, const AssetsConfig& co
                 alt_cnt[j] = static_cast<uint8_t>(c);
             }
             ok = AppendKeywordSlotLocked(kw.text, kw.tokens.data(), nt, alt_buf, alt_cnt,
-                                         XZ_WAKE_MAX_ALT_TOKENS, kw.threshold,
-                                         kw.sensitivity_offset, false, true, &kw_bytes);
+                                         XZ_WAKE_MAX_ALT_TOKENS, thr, kw.sensitivity_offset,
+                                         false, true, &kw_bytes);
         } else {
-            ok = AppendKeywordSlotLocked(kw.text, kw.tokens.data(), nt, nullptr, nullptr, 0,
-                                         kw.threshold, kw.sensitivity_offset, false, true,
-                                         &kw_bytes);
+            ok = AppendKeywordSlotLocked(kw.text, kw.tokens.data(), nt, nullptr, nullptr, 0, thr,
+                                         kw.sensitivity_offset, false, true, &kw_bytes);
         }
         if (!ok) {
             ESP_LOGW(TAG, "Skipped invalid keyword '%s' (n_tokens=%d)", kw.text.c_str(), nt);
@@ -472,7 +476,6 @@ bool XiaozhiWake::InitializeWithConfig(AudioCodec* codec, const AssetsConfig& co
 #endif
 
     initialized_ = true;
-    const xz_wake_model_header_t* hdr = xz_wake_model_header(&wake_);
     ESP_LOGI(TAG,
              "XiaozhiWake ready (v%d.%d.%d): %.1f KB model (ch=%u, blocks=%u), %.2f KB arena, "
              "%u keywords (%u B, sens=%.2f, cross_alpha=%.2f, min_peak=%ld)",
