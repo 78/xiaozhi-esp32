@@ -26,8 +26,11 @@ AfeAudioEngine::AfeAudioEngine() { event_group_ = xEventGroupCreate(); }
 
 AfeAudioEngine::~AfeAudioEngine() {
     if (aec_task_ != nullptr) {
-        aec_stop_.store(true);
-        aec_cv_.notify_all();
+        {
+            std::lock_guard<std::mutex> lock(input_buffer_mutex_);
+            aec_stop_.store(true);
+            aec_cv_.notify_all();
+        }
         while (!aec_task_exited_.load()) {
             vTaskDelay(pdMS_TO_TICKS(5));
         }
@@ -319,28 +322,6 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         }
     }
 
-    processing_task_ = xTaskCreateStatic(
-        [](void* arg) {
-            auto* engine = static_cast<AfeAudioEngine*>(arg);
-            engine->ProcessingTask();
-            vTaskDelete(nullptr);
-        },
-        "audio_afe", kProcessingTaskStackSize, this, 3, processing_task_stack_,
-        processing_task_buffer_);
-    if (processing_task_ == nullptr) {
-        ESP_LOGE(TAG, "Failed to create AFE processing task, internal free=%u largest=%u",
-                 heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-                 heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
-        afe_iface_->destroy(afe_data_);
-        afe_data_ = nullptr;
-        afe_iface_ = nullptr;
-        if (xz_aec_ != nullptr) {
-            xz_aec_destroy(xz_aec_);
-            xz_aec_ = nullptr;
-        }
-        return false;
-    }
-
     if (xz_aec_ != nullptr) {
         aec_stop_.store(false);
         aec_task_exited_.store(false);
@@ -354,10 +335,46 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
             "audio_xzaec", kProcessingTaskStackSize, this, 4, aec_task_stack_, aec_task_buffer_, 1);
         if (aec_task_ == nullptr) {
             ESP_LOGE(TAG, "Failed to create XiaozhiAEC task");
+            afe_iface_->destroy(afe_data_);
+            afe_data_ = nullptr;
+            afe_iface_ = nullptr;
             xz_aec_destroy(xz_aec_);
             xz_aec_ = nullptr;
             return false;
         }
+    }
+
+    processing_task_ = xTaskCreateStatic(
+        [](void* arg) {
+            auto* engine = static_cast<AfeAudioEngine*>(arg);
+            engine->ProcessingTask();
+            vTaskDelete(nullptr);
+        },
+        "audio_afe", kProcessingTaskStackSize, this, 3, processing_task_stack_,
+        processing_task_buffer_);
+    if (processing_task_ == nullptr) {
+        ESP_LOGE(TAG, "Failed to create AFE processing task, internal free=%u largest=%u",
+                 heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        if (aec_task_ != nullptr) {
+            {
+                std::lock_guard<std::mutex> lock(input_buffer_mutex_);
+                aec_stop_.store(true);
+                aec_cv_.notify_all();
+            }
+            while (!aec_task_exited_.load()) {
+                vTaskDelay(pdMS_TO_TICKS(5));
+            }
+            aec_task_ = nullptr;
+        }
+        afe_iface_->destroy(afe_data_);
+        afe_data_ = nullptr;
+        afe_iface_ = nullptr;
+        if (xz_aec_ != nullptr) {
+            xz_aec_destroy(xz_aec_);
+            xz_aec_ = nullptr;
+        }
+        return false;
     }
 
     const char* detector =
@@ -540,6 +557,7 @@ void AfeAudioEngine::UpdateActiveState() {
                                  (kUseAfeForVoiceProcessing && (bits & kVoiceProcessingEnabled)));
     if (afe_active) {
         xEventGroupSetBits(event_group_, kAfeActive);
+        std::lock_guard<std::mutex> lock(input_buffer_mutex_);
         aec_cv_.notify_one();
     } else {
         xEventGroupClearBits(event_group_, kAfeActive);
@@ -653,6 +671,10 @@ void AfeAudioEngine::AecTask() {
         mono_buf.insert(mono_buf.end(), out_buf.begin(), out_buf.end());
         while (mono_buf.size() >= afe_feed_chunk) {
             std::lock_guard<std::mutex> feed_lock(afe_feed_mutex_);
+            if (aec_reset_pending_.load()) {
+                mono_buf.clear();
+                break;
+            }
             if ((xEventGroupGetBits(event_group_) & kAfeActive) != 0) {
                 afe_iface_->feed(afe_data_, mono_buf.data());
             }
