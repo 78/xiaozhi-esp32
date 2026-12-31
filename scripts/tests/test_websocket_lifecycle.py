@@ -91,10 +91,12 @@ int main() {
         cc = (ROOT / 'main/protocols/websocket_protocol.cc').read_text(encoding='utf8')
         h = (ROOT / 'main/protocols/websocket_protocol.h').read_text(encoding='utf8')
         code = r"""
+#include <arpa/inet.h>
 #include <atomic>
 #include <cassert>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <expected>
 #include <functional>
@@ -147,7 +149,7 @@ struct cJSON {
 };
 cJSON* cJSON_CreateObject() { return new cJSON(); }
 void cJSON_Delete(cJSON* item) { delete item; }
-void cJSON_free(void* p) { free(p); }
+void cJSON_free(void* p) { std::free(p); }
 cJSON* cJSON_AddStringToObject(cJSON* o, const char* k, const char* v) {
     auto* c = new cJSON(); c->type = cJSON::STRING; c->str_val = v ? v : ""; c->valuestring = c->str_val.c_str(); o->children[k] = c; return c;
 }
@@ -155,7 +157,12 @@ cJSON* cJSON_AddNumberToObject(cJSON* o, const char* k, double v) {
     auto* c = new cJSON(); c->type = cJSON::NUMBER; c->valueint = static_cast<int>(v); o->children[k] = c; return c;
 }
 void cJSON_AddItemToObject(cJSON* o, const char* k, cJSON* item) { o->children[k] = item; }
-char* cJSON_PrintUnformatted(const cJSON*) { return strdup("{\"type\":\"hello\"}"); }
+char* cJSON_PrintUnformatted(const cJSON*) {
+    static constexpr const char kHello[] = "{\"type\":\"hello\"}";
+    auto* buf = static_cast<char*>(std::malloc(sizeof(kHello)));
+    std::memcpy(buf, kHello, sizeof(kHello));
+    return buf;
+}
 cJSON* cJSON_GetObjectItem(const cJSON* o, const char* k) {
     if (!o || o->type != cJSON::OBJECT) return nullptr;
     auto it = o->children.find(k); return it == o->children.end() ? nullptr : it->second;
@@ -410,6 +417,7 @@ int main() {
         };
         assert(!proto.OpenAudioChannel());
         assert(opened == 1 && closed == 1);
+        assert(net.created_.back().expired());
         proto.CloseAudioChannel();
         assert(closed == 1);
     }

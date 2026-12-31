@@ -230,6 +230,7 @@ bool WebsocketProtocol::OpenAudioChannel() {
     }
     channel_opened_ = true;
     if (!websocket_->IsConnected() && channel_opened_.exchange(false)) {
+        websocket_.reset();
         if (on_audio_channel_closed_ != nullptr) {
             on_audio_channel_closed_();
         }
