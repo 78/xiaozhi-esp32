@@ -31,6 +31,7 @@ public:
         std::vector<uint16_t> tokens;
         std::vector<std::vector<uint16_t>> alt_tokens;
         float threshold = -100.0f;
+        float sensitivity_offset = 0.0f;
     };
 
     struct AssetsConfig {
