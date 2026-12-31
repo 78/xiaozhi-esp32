@@ -28,6 +28,7 @@ private:
     std::shared_ptr<WebSocket> websocket_;
     int version_ = 1;
     std::atomic<bool> awaiting_hello_{false};
+    std::atomic<bool> channel_opened_{false};
 
     void ParseServerHello(const cJSON* root);
     bool SendText(const std::string& text) override;
