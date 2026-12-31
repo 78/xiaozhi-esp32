@@ -194,7 +194,8 @@ void ApplyWakeJsonConfig(const cJSON* cfg, XiaozhiWake::AssetsConfig& out,
         const cJSON* kw = cJSON_GetArrayItem(kws, i);
         const cJSON* text = cJSON_GetObjectItemCaseSensitive(kw, "text");
         const cJSON* toks = cJSON_GetObjectItemCaseSensitive(kw, "tokens");
-        if (!cJSON_IsString(text) || !cJSON_IsArray(toks)) {
+        const cJSON* pron = cJSON_GetObjectItemCaseSensitive(kw, "pronunciation");
+        if (!cJSON_IsString(text) || (!cJSON_IsArray(toks) && !cJSON_IsString(pron))) {
             continue;
         }
         if (const cJSON* en = cJSON_GetObjectItemCaseSensitive(kw, "enabled");
@@ -207,16 +208,55 @@ void ApplyWakeJsonConfig(const cJSON* cfg, XiaozhiWake::AssetsConfig& out,
             cJSON_IsNumber(thr)) {
             spec.threshold = static_cast<float>(thr->valuedouble);
         }
-        const int nt = cJSON_GetArraySize(toks);
-        for (int j = 0; j < nt; ++j) {
-            const cJSON* tid = cJSON_GetArrayItem(toks, j);
-            if (cJSON_IsNumber(tid)) {
+        if (const cJSON* sens = cJSON_GetObjectItemCaseSensitive(kw, "sensitivity_offset");
+            cJSON_IsNumber(sens)) {
+            spec.sensitivity_offset = static_cast<float>(sens->valuedouble);
+        }
+        bool tokens_valid = true;
+        if (cJSON_IsArray(toks)) {
+            const int nt = cJSON_GetArraySize(toks);
+            for (int j = 0; j < nt; ++j) {
+                const cJSON* tid = cJSON_GetArrayItem(toks, j);
+                if (!cJSON_IsNumber(tid) || tid->valueint < 0 ||
+                    tid->valueint >= static_cast<int>(XZ_WAKE_MAX_VOCAB_SIZE)) {
+                    ESP_LOGW(TAG, "Skipping keyword '%s': invalid token id at index %d",
+                             spec.text.c_str(), j);
+                    tokens_valid = false;
+                    break;
+                }
                 spec.tokens.push_back(static_cast<uint16_t>(tid->valueint));
             }
+        } else {
+            uint16_t parsed_toks[XZ_WAKE_MAX_KW_TOKENS] = {};
+            const int nt = xz_wake_parse_pronunciation(pron->valuestring, parsed_toks,
+                                                       XZ_WAKE_MAX_KW_TOKENS);
+            if (nt <= 0) {
+                ESP_LOGW(TAG, "Skipping keyword '%s': invalid pronunciation '%s' (rc=%d)",
+                         spec.text.c_str(), pron->valuestring, nt);
+                continue;
+            }
+            spec.tokens.assign(parsed_toks, parsed_toks + nt);
+            if (out.wake_cfg.decoder.enable_fuzzy) {
+                uint16_t alt_buf[XZ_WAKE_MAX_KW_TOKENS * XZ_WAKE_MAX_ALT_TOKENS] = {};
+                uint8_t alt_cnt[XZ_WAKE_MAX_KW_TOKENS] = {};
+                if (xz_wake_expand_fuzzy_alts(parsed_toks, nt, alt_buf, alt_cnt,
+                                              XZ_WAKE_MAX_ALT_TOKENS) > 0) {
+                    spec.alt_tokens.resize(nt);
+                    for (int j = 0; j < nt; ++j) {
+                        for (int a = 0; a < alt_cnt[j]; ++a) {
+                            spec.alt_tokens[j].push_back(alt_buf[j * XZ_WAKE_MAX_ALT_TOKENS + a]);
+                        }
+                    }
+                }
+            }
+        }
+        if (!tokens_valid || spec.tokens.empty()) {
+            continue;
         }
         if (const cJSON* alts = cJSON_GetObjectItemCaseSensitive(kw, "alt_tokens");
             cJSON_IsArray(alts)) {
             const int na = cJSON_GetArraySize(alts);
+            spec.alt_tokens.clear();
             spec.alt_tokens.resize(spec.tokens.size());
             for (int j = 0; j < na && j < static_cast<int>(spec.tokens.size()); ++j) {
                 const cJSON* row = cJSON_GetArrayItem(alts, j);
@@ -224,16 +264,15 @@ void ApplyWakeJsonConfig(const cJSON* cfg, XiaozhiWake::AssetsConfig& out,
                     const int nr = cJSON_GetArraySize(row);
                     for (int r = 0; r < nr; ++r) {
                         const cJSON* aid = cJSON_GetArrayItem(row, r);
-                        if (cJSON_IsNumber(aid)) {
+                        if (cJSON_IsNumber(aid) && aid->valueint > 0 &&
+                            aid->valueint < static_cast<int>(XZ_WAKE_MAX_VOCAB_SIZE)) {
                             spec.alt_tokens[j].push_back(static_cast<uint16_t>(aid->valueint));
                         }
                     }
                 }
             }
         }
-        if (!spec.tokens.empty()) {
-            parsed.push_back(std::move(spec));
-        }
+        parsed.push_back(std::move(spec));
     }
     if (!parsed.empty() || !replace_keywords_if_present) {
         out.keywords = std::move(parsed);
@@ -406,11 +445,12 @@ bool XiaozhiWake::InitializeWithConfig(AudioCodec* codec, const AssetsConfig& co
                 alt_cnt[j] = static_cast<uint8_t>(c);
             }
             ok = AppendKeywordSlotLocked(kw.text, kw.tokens.data(), nt, alt_buf, alt_cnt,
-                                         XZ_WAKE_MAX_ALT_TOKENS, kw.threshold, 0.0f, false, true,
-                                         &kw_bytes);
+                                         XZ_WAKE_MAX_ALT_TOKENS, kw.threshold,
+                                         kw.sensitivity_offset, false, true, &kw_bytes);
         } else {
             ok = AppendKeywordSlotLocked(kw.text, kw.tokens.data(), nt, nullptr, nullptr, 0,
-                                         kw.threshold, 0.0f, false, true, &kw_bytes);
+                                         kw.threshold, kw.sensitivity_offset, false, true,
+                                         &kw_bytes);
         }
         if (!ok) {
             ESP_LOGW(TAG, "Skipped invalid keyword '%s' (n_tokens=%d)", kw.text.c_str(), nt);
