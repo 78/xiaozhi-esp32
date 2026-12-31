@@ -78,7 +78,10 @@ bool WebsocketProtocol::IsAudioChannelOpened() const {
 
 void WebsocketProtocol::CloseAudioChannel(bool send_goodbye) {
     (void)send_goodbye;  // Websocket doesn't need to send goodbye message
+    awaiting_hello_ = false;
     websocket_.reset();
+    channel_opened_ = false;
+    xEventGroupClearBits(event_group_handle_, WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT);
 }
 
 bool WebsocketProtocol::OpenAudioChannel() {
@@ -90,12 +93,20 @@ bool WebsocketProtocol::OpenAudioChannel() {
         version_ = version;
     }
 
+    awaiting_hello_ = false;
+    channel_opened_ = false;
+    websocket_.reset();
+
     error_occurred_ = false;
+    session_id_.clear();
+    xEventGroupClearBits(event_group_handle_, WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT);
+    awaiting_hello_ = true;
 
     auto network = Board::GetInstance().GetNetwork();
     websocket_ = network->CreateWebSocket(1);
     if (websocket_ == nullptr) {
         ESP_LOGE(TAG, "Failed to create websocket");
+        awaiting_hello_ = false;
         return false;
     }
 
@@ -177,7 +188,7 @@ bool WebsocketProtocol::OpenAudioChannel() {
 
     websocket_->OnDisconnected([this]() {
         ESP_LOGI(TAG, "Websocket disconnected");
-        if (on_audio_channel_closed_ != nullptr) {
+        if (channel_opened_.exchange(false) && on_audio_channel_closed_ != nullptr) {
             on_audio_channel_closed_();
         }
     });
@@ -186,6 +197,8 @@ bool WebsocketProtocol::OpenAudioChannel() {
     if (auto connected = websocket_->Connect(url.c_str()); !connected) {
         ESP_LOGE(TAG, "Failed to connect to websocket server: %s",
                  connected.error().ToString().c_str());
+        awaiting_hello_ = false;
+        websocket_.reset();
         SetError(Lang::Strings::SERVER_NOT_CONNECTED, url);
         return false;
     }
@@ -193,6 +206,8 @@ bool WebsocketProtocol::OpenAudioChannel() {
     // Send hello message to describe the client
     auto message = GetHelloMessage();
     if (!SendText(message)) {
+        awaiting_hello_ = false;
+        websocket_.reset();
         return false;
     }
 
@@ -200,14 +215,26 @@ bool WebsocketProtocol::OpenAudioChannel() {
     EventBits_t bits =
         xEventGroupWaitBits(event_group_handle_, WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT, pdTRUE,
                             pdFALSE, pdMS_TO_TICKS(10000));
+    awaiting_hello_ = false;
     if (!(bits & WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT)) {
         ESP_LOGE(TAG, "Failed to receive server hello");
+        websocket_.reset();
+        session_id_.clear();
+        xEventGroupClearBits(event_group_handle_, WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT);
         SetError(Lang::Strings::SERVER_TIMEOUT);
         return false;
     }
 
     if (on_audio_channel_opened_ != nullptr) {
         on_audio_channel_opened_();
+    }
+    channel_opened_ = true;
+    if (!websocket_->IsConnected() && channel_opened_.exchange(false)) {
+        websocket_.reset();
+        if (on_audio_channel_closed_ != nullptr) {
+            on_audio_channel_closed_();
+        }
+        return false;
     }
 
     return true;
@@ -241,6 +268,9 @@ void WebsocketProtocol::ParseServerHello(const cJSON* root) {
     }
     if (strcmp(transport->valuestring, "websocket") != 0) {
         ESP_LOGE(TAG, "Unsupported transport: %s", transport->valuestring);
+        return;
+    }
+    if (!awaiting_hello_.exchange(false)) {
         return;
     }
 
