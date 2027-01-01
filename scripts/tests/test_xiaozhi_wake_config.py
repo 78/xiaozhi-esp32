@@ -44,6 +44,11 @@ class XiaozhiWakeConfigTest(unittest.TestCase):
         if "prefix_defer_frames" not in (wake_comp_dir / "include/xz_wake_decoder.h").read_text(encoding="utf-8"):
             self.skipTest("requires 78__xiaozhi-wake >= 0.2.3 (with prefix_defer_frames)")
 
+        small_model = wake_comp_dir / "models/xzwk-v1-small.xzwk"
+        tiny_model = wake_comp_dir / "models/xzwk-v1-tiny.xzwk"
+        if not small_model.is_file() or not tiny_model.is_file():
+            self.skipTest("requires xzwk-v1-small.xzwk and xzwk-v1-tiny.xzwk in 78__xiaozhi-wake/models")
+
         with tempfile.TemporaryDirectory() as directory:
             build = Path(directory)
             stubs = {
@@ -170,33 +175,127 @@ class XiaozhiWakeConfigTest(unittest.TestCase):
                 )
                 wake_objs.append(str(obj))
 
+            wake_cc_include = wake_cc_path.resolve().as_posix()
             driver = build / "driver.cc"
             driver.write_text(
                 textwrap.dedent(
-                    r"""
+                    f"""
+                    #include <atomic>
                     #include <cassert>
                     #include <cmath>
+                    #include <cstdint>
+                    #include <cstring>
+                    #include <fstream>
+                    #include <functional>
+                    #include <memory>
+                    #include <mutex>
                     #include <string>
+                    #include <vector>
+
+                    #include <esp_heap_caps.h>
+                    #include "voice_command.h"
+                    #include "wake_word.h"
+                    extern "C" {{
+                    #include "xz_wake.h"
+                    }}
+
+                    #define private public
                     #include "xiaozhi_wake.h"
+                    #undef private
+
+                    #include "{wake_cc_include}"
 
                     std::string g_index_json;
                     std::string g_nvs_json;
 
-                    int main() {
-                        // 1. Per-keyword sensitivity_offset, token bounds, and pronunciation parsing
-                        g_index_json = R"({
-                            "xiaozhi_wake": {
+                    namespace {{
+                    std::vector<uint8_t> LoadFile(const char* path) {{
+                        std::ifstream f(path, std::ios::binary | std::ios::ate);
+                        assert(f.is_open());
+                        const auto size = f.tellg();
+                        assert(size > 0);
+                        std::vector<uint8_t> buf(static_cast<size_t>(size));
+                        f.seekg(0, std::ios::beg);
+                        f.read(reinterpret_cast<char*>(buf.data()), size);
+                        return buf;
+                    }}
+
+                    void VerifyRecommendedThresholds(const char* model_path, int expected_is_tiny) {{
+                        const auto blob = LoadFile(model_path);
+                        g_index_json = R"({{
+                            "xiaozhi_wake": {{
                                 "model": "xiaozhi_wake.xzwk",
                                 "enable_fuzzy": true,
                                 "keywords": [
-                                    { "text": "good_tokens", "tokens": [216, 115, 345, 387], "sensitivity_offset": 0.25 },
-                                    { "text": "bad_neg", "tokens": [216, -1, 345] },
-                                    { "text": "bad_oob", "tokens": [216, 9999, 345] },
-                                    { "text": "by_pron", "pronunciation": "ni hao xiao zhi", "sensitivity_offset": -0.15 },
-                                    { "text": "bad_pron", "pronunciation": "notapinyin123" }
+                                    {{ "text": "three_zh", "pronunciation": "xiao zhi tong", "sensitivity_offset": 0.1 }},
+                                    {{ "text": "two_zh", "tokens": [216, 115] }},
+                                    {{ "text": "en_kw", "pronunciation": "HH AY AH L EH K S AH" }},
+                                    {{ "text": "explicit_thr", "pronunciation": "ni hao xiao zhi", "threshold": -2.10 }}
                                 ]
-                            }
-                        })";
+                            }}
+                        }})";
+                        g_nvs_json.clear();
+
+                        XiaozhiWake::AssetsConfig cfg;
+                        assert(XiaozhiWake::ParseAssetsConfig(cfg));
+                        assert(cfg.keywords.size() == 4);
+                        cfg.model_blob = blob.data();
+                        cfg.model_size = blob.size();
+
+                        AudioCodec codec;
+                        XiaozhiWake wake;
+                        assert(wake.InitializeWithConfig(&codec, cfg));
+                        assert(wake.slots_.size() == 4);
+
+                        const xz_wake_model_header_t* hdr = xz_wake_model_header(&wake.wake_);
+                        assert(hdr != nullptr);
+                        const int is_tiny = (hdr->ch < 96) ? 1 : 0;
+                        assert(is_tiny == expected_is_tiny);
+
+                        // 1. 3-syllable Mandarin via pronunciation, omitted threshold
+                        const float exp_three_zh = xz_wake_recommend_threshold(
+                            cfg.keywords[0].tokens.data(),
+                            static_cast<int>(cfg.keywords[0].tokens.size()), is_tiny);
+                        assert(std::fabs(wake.slots_[0].kw->custom_threshold - exp_three_zh) < 1e-4f);
+                        assert(std::fabs(wake.slots_[0].kw->custom_threshold - (is_tiny ? -2.65f : -2.45f)) < 1e-4f);
+                        assert(std::fabs(wake.slots_[0].kw->sensitivity_offset - 0.1f) < 1e-4f);
+
+                        // 2. 2-syllable Mandarin via tokens, omitted threshold
+                        const float exp_two_zh = xz_wake_recommend_threshold(
+                            cfg.keywords[1].tokens.data(),
+                            static_cast<int>(cfg.keywords[1].tokens.size()), is_tiny);
+                        assert(std::fabs(wake.slots_[1].kw->custom_threshold - exp_two_zh) < 1e-4f);
+                        assert(std::fabs(wake.slots_[1].kw->custom_threshold - (is_tiny ? -2.35f : -2.05f)) < 1e-4f);
+
+                        // 3. English ARPAbet via pronunciation, omitted threshold
+                        const float exp_en = xz_wake_recommend_threshold(
+                            cfg.keywords[2].tokens.data(),
+                            static_cast<int>(cfg.keywords[2].tokens.size()), is_tiny);
+                        assert(exp_en > -90.0f);
+                        assert(std::fabs(wake.slots_[2].kw->custom_threshold - exp_en) < 1e-4f);
+
+                        // 4. Explicit threshold is preserved on both small and tiny tiers
+                        assert(std::fabs(wake.slots_[3].kw->custom_threshold - (-2.10f)) < 1e-4f);
+                    }}
+                    }}  // namespace
+
+                    int main(int argc, char** argv) {{
+                        assert(argc == 3);
+
+                        // 1. Per-keyword sensitivity_offset, token bounds, and pronunciation parsing
+                        g_index_json = R"({{
+                            "xiaozhi_wake": {{
+                                "model": "xiaozhi_wake.xzwk",
+                                "enable_fuzzy": true,
+                                "keywords": [
+                                    {{ "text": "good_tokens", "tokens": [216, 115, 345, 387], "sensitivity_offset": 0.25 }},
+                                    {{ "text": "bad_neg", "tokens": [216, -1, 345] }},
+                                    {{ "text": "bad_oob", "tokens": [216, 9999, 345] }},
+                                    {{ "text": "by_pron", "pronunciation": "ni hao xiao zhi", "sensitivity_offset": -0.15 }},
+                                    {{ "text": "bad_pron", "pronunciation": "notapinyin123" }}
+                                ]
+                            }}
+                        }})";
                         g_nvs_json.clear();
 
                         XiaozhiWake::AssetsConfig cfg;
@@ -214,8 +313,12 @@ class XiaozhiWakeConfigTest(unittest.TestCase):
                         assert(cfg.keywords[1].tokens[3] == 387);
                         assert(std::fabs(cfg.keywords[1].sensitivity_offset - (-0.15f)) < 1e-4f);
                         assert(!cfg.keywords[1].alt_tokens.empty());
+
+                        // 2. InitializeWithConfig falls back to xz_wake_recommend_threshold()
+                        VerifyRecommendedThresholds(argv[1], 0);
+                        VerifyRecommendedThresholds(argv[2], 1);
                         return 0;
-                    }
+                    }}
                     """
                 ),
                 encoding="utf-8",
@@ -226,13 +329,16 @@ class XiaozhiWakeConfigTest(unittest.TestCase):
                     *cxx, "-std=c++20", "-O2", "-UNDEBUG",
                     f"-I{build}", f"-I{wake_h_path.parent}", f"-I{cjson_dir}",
                     f"-I{wake_comp_dir / 'include'}",
-                    str(driver), str(wake_cc_path), str(cjson_obj), *wake_objs,
+                    str(driver), str(cjson_obj), *wake_objs,
                     "-lm", "-o", str(exe),
                 ],
                 capture_output=True, text=True,
             )
             self.assertEqual(c_res.returncode, 0, c_res.stderr)
-            r_res = subprocess.run([str(exe)], capture_output=True, text=True, timeout=5)
+            r_res = subprocess.run(
+                [str(exe), str(small_model), str(tiny_model)],
+                capture_output=True, text=True, timeout=5,
+            )
             self.assertEqual(r_res.returncode, 0, r_res.stderr)
 
     def test_wake_json_config_parsing(self):
