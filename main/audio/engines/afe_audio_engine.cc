@@ -25,6 +25,10 @@ static constexpr bool kUseAfeForVoiceProcessing = false;
 AfeAudioEngine::AfeAudioEngine() { event_group_ = xEventGroupCreate(); }
 
 AfeAudioEngine::~AfeAudioEngine() {
+    {
+        std::unique_lock<std::mutex> lock(wake_word_mutex_);
+        wake_word_cv_.wait(lock, [this]() { return !wake_word_encode_task_running_; });
+    }
     if (aec_task_ != nullptr) {
         {
             std::lock_guard<std::mutex> lock(input_buffer_mutex_);
@@ -71,14 +75,56 @@ AfeAudioEngine::~AfeAudioEngine() {
     }
 }
 
+void AfeAudioEngine::CleanupPartialInit() {
+    if (aec_task_ != nullptr) {
+        {
+            std::lock_guard<std::mutex> lock(input_buffer_mutex_);
+            aec_stop_.store(true);
+            aec_cv_.notify_all();
+        }
+        while (!aec_task_exited_.load()) {
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+        aec_task_ = nullptr;
+    }
+    if (afe_data_ != nullptr) {
+        afe_iface_->destroy(afe_data_);
+        afe_data_ = nullptr;
+    }
+    afe_iface_ = nullptr;
+    if (xz_aec_ != nullptr) {
+        xz_aec_destroy(xz_aec_);
+        xz_aec_ = nullptr;
+    }
+    {
+        std::lock_guard<std::mutex> lock(voice_commands_mutex_);
+        xiaozhi_wake_.reset();
+    }
+    esp_multinet_.reset();
+    wake_detector_ = WakeDetector::kNone;
+    wake_words_.clear();
+    wake_word_model_name_.clear();
+    if (owns_models_ && models_ != nullptr) {
+        esp_srmodel_deinit(models_);
+    }
+    models_ = nullptr;
+    owns_models_ = false;
+    codec_ = nullptr;
+    frame_samples_ = 0;
+}
+
 bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
                                 srmodel_list_t* models_list) {
     if (afe_data_ != nullptr || (codec_ != nullptr && !kUseAfeForVoiceProcessing &&
                                  wake_detector_ == WakeDetector::kNone)) {
         return true;
     }
-    if (codec == nullptr) {
-        ESP_LOGE(TAG, "Codec is null");
+    if (event_group_ == nullptr) {
+        ESP_LOGE(TAG, "Event group is null");
+        return false;
+    }
+    if (codec == nullptr || frame_duration_ms <= 0) {
+        ESP_LOGE(TAG, "Invalid audio engine parameters");
         return false;
     }
 
@@ -91,6 +137,7 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         owns_models_ = models_ != nullptr;
     } else {
         models_ = models_list;
+        owns_models_ = false;
     }
 
     char* wakenet_model_name = nullptr;
@@ -155,8 +202,7 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         });
         if (!esp_multinet_->Initialize(codec_, models_)) {
             ESP_LOGE(TAG, "Failed to initialize MultiNet wake-word detector");
-            esp_multinet_.reset();
-            wake_detector_ = WakeDetector::kNone;
+            CleanupPartialInit();
             return false;
         }
     } else if (wake_detector_ == WakeDetector::kNone && wakenet_model_name != nullptr) {
@@ -180,6 +226,7 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         xz_aec_ = xz_aec_create(&xz_aec_cfg);
         if (xz_aec_ == nullptr) {
             ESP_LOGE(TAG, "Failed to create XiaozhiAEC instance");
+            CleanupPartialInit();
             return false;
         }
         // XiaozhiAEC consumes interleaved M+R upstream and feeds echo-cancelled mono PCM to AFE.
@@ -196,10 +243,7 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         afe_config_init(input_format.c_str(), models_, AFE_TYPE_FD, AFE_MODE_LOW_COST);
     if (afe_config == nullptr) {
         ESP_LOGE(TAG, "Failed to create AFE configuration");
-        if (xz_aec_ != nullptr) {
-            xz_aec_destroy(xz_aec_);
-            xz_aec_ = nullptr;
-        }
+        CleanupPartialInit();
         return false;
     }
 
@@ -270,10 +314,7 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         ESP_LOGE(TAG, "Failed to create FD AFE instance");
         afe_iface_ = nullptr;
         afe_data_ = nullptr;
-        if (xz_aec_ != nullptr) {
-            xz_aec_destroy(xz_aec_);
-            xz_aec_ = nullptr;
-        }
+        CleanupPartialInit();
         return false;
     }
 
@@ -292,13 +333,7 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     }
     if (processing_task_stack_ == nullptr || processing_task_buffer_ == nullptr) {
         ESP_LOGE(TAG, "Failed to allocate AFE processing task memory");
-        afe_iface_->destroy(afe_data_);
-        afe_data_ = nullptr;
-        afe_iface_ = nullptr;
-        if (xz_aec_ != nullptr) {
-            xz_aec_destroy(xz_aec_);
-            xz_aec_ = nullptr;
-        }
+        CleanupPartialInit();
         return false;
     }
 
@@ -313,11 +348,7 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         }
         if (aec_task_stack_ == nullptr || aec_task_buffer_ == nullptr) {
             ESP_LOGE(TAG, "Failed to allocate XiaozhiAEC task memory");
-            afe_iface_->destroy(afe_data_);
-            afe_data_ = nullptr;
-            afe_iface_ = nullptr;
-            xz_aec_destroy(xz_aec_);
-            xz_aec_ = nullptr;
+            CleanupPartialInit();
             return false;
         }
     }
@@ -337,9 +368,7 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
             ESP_LOGE(TAG, "Failed to create XiaozhiAEC task");
             afe_iface_->destroy(afe_data_);
             afe_data_ = nullptr;
-            afe_iface_ = nullptr;
-            xz_aec_destroy(xz_aec_);
-            xz_aec_ = nullptr;
+            CleanupPartialInit();
             return false;
         }
     }
@@ -356,24 +385,7 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         ESP_LOGE(TAG, "Failed to create AFE processing task, internal free=%u largest=%u",
                  heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                  heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
-        if (aec_task_ != nullptr) {
-            {
-                std::lock_guard<std::mutex> lock(input_buffer_mutex_);
-                aec_stop_.store(true);
-                aec_cv_.notify_all();
-            }
-            while (!aec_task_exited_.load()) {
-                vTaskDelay(pdMS_TO_TICKS(5));
-            }
-            aec_task_ = nullptr;
-        }
-        afe_iface_->destroy(afe_data_);
-        afe_data_ = nullptr;
-        afe_iface_ = nullptr;
-        if (xz_aec_ != nullptr) {
-            xz_aec_destroy(xz_aec_);
-            xz_aec_ = nullptr;
-        }
+        CleanupPartialInit();
         return false;
     }
 
@@ -551,6 +563,7 @@ void AfeAudioEngine::OnVoiceCommandDetected(std::function<void(const std::string
 }
 
 void AfeAudioEngine::UpdateActiveState() {
+    std::lock_guard<std::mutex> state_lock(state_mutex_);
     EventBits_t bits = xEventGroupGetBits(event_group_);
     const bool afe_active =
         afe_data_ != nullptr && ((bits & kWakeWordEnabled) ||
@@ -821,17 +834,42 @@ void AfeAudioEngine::EncodeWakeWordData() {
         return;
     }
 
+#if CONFIG_SEND_WAKE_WORD_DATA
+    {
+        std::unique_lock<std::mutex> lock(wake_word_mutex_);
+        wake_word_cv_.wait(lock, [this]() { return !wake_word_encode_task_running_; });
+        wake_word_opus_.clear();
+        wake_word_encoding_ = true;
+    }
+
+    if (wake_word_audio_cache_.Size() == 0) {
+        std::lock_guard<std::mutex> lock(wake_word_mutex_);
+        wake_word_opus_.emplace_back();
+        wake_word_cv_.notify_all();
+        return;
+    }
+
     const size_t stack_size = 4096 * 6;
-    wake_word_opus_.clear();
     if (wake_word_encode_task_stack_ == nullptr) {
         wake_word_encode_task_stack_ =
             static_cast<StackType_t*>(heap_caps_malloc(stack_size, MALLOC_CAP_SPIRAM));
-        assert(wake_word_encode_task_stack_ != nullptr);
     }
     if (wake_word_encode_task_buffer_ == nullptr) {
         wake_word_encode_task_buffer_ =
             static_cast<StaticTask_t*>(heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL));
-        assert(wake_word_encode_task_buffer_ != nullptr);
+    }
+    if (wake_word_encode_task_stack_ == nullptr || wake_word_encode_task_buffer_ == nullptr) {
+        ESP_LOGE(TAG, "Failed to allocate wake-word encode task memory");
+        wake_word_audio_cache_.Clear();
+        std::lock_guard<std::mutex> lock(wake_word_mutex_);
+        wake_word_opus_.emplace_back();
+        wake_word_cv_.notify_all();
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(wake_word_mutex_);
+        wake_word_encode_task_running_ = true;
     }
 
     wake_word_encode_task_ = xTaskCreateStatic(
@@ -892,12 +930,22 @@ void AfeAudioEngine::EncodeWakeWordData() {
             {
                 std::lock_guard<std::mutex> lock(engine->wake_word_mutex_);
                 engine->wake_word_opus_.emplace_back();
+                engine->wake_word_encode_task_running_ = false;
                 engine->wake_word_cv_.notify_all();
             }
             vTaskDelete(nullptr);
         },
         "encode_wake_word", stack_size, this, 2, wake_word_encode_task_stack_,
         wake_word_encode_task_buffer_);
+    if (wake_word_encode_task_ == nullptr) {
+        ESP_LOGE(TAG, "Failed to create wake-word encode task");
+        wake_word_audio_cache_.Clear();
+        std::lock_guard<std::mutex> lock(wake_word_mutex_);
+        wake_word_encode_task_running_ = false;
+        wake_word_opus_.emplace_back();
+        wake_word_cv_.notify_all();
+    }
+#endif
 }
 
 bool AfeAudioEngine::GetWakeWordOpus(std::vector<uint8_t>& opus) {
@@ -910,9 +958,21 @@ bool AfeAudioEngine::GetWakeWordOpus(std::vector<uint8_t>& opus) {
     if (wake_detector_ != WakeDetector::kEspWakeNet) {
         return false;
     }
+#if CONFIG_SEND_WAKE_WORD_DATA
     std::unique_lock<std::mutex> lock(wake_word_mutex_);
-    wake_word_cv_.wait(lock, [this]() { return !wake_word_opus_.empty(); });
+    wake_word_cv_.wait(lock, [this]() { return !wake_word_opus_.empty() || !wake_word_encoding_; });
+    if (wake_word_opus_.empty()) {
+        return false;
+    }
     opus.swap(wake_word_opus_.front());
     wake_word_opus_.pop_front();
-    return !opus.empty();
+    if (opus.empty()) {
+        wake_word_encoding_ = false;
+        return false;
+    }
+    return true;
+#else
+    (void)opus;
+    return false;
+#endif
 }
