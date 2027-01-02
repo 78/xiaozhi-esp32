@@ -162,7 +162,7 @@ bool Assets::LoadSrmodelsFromIndex(Assets* assets, cJSON* root) {
 uint32_t Assets::LvglStrategy::CalculateChecksum(const char* data, uint32_t length) {
     uint32_t checksum = 0;
     for (uint32_t i = 0; i < length; i++) {
-        checksum += data[i];
+        checksum += static_cast<uint8_t>(data[i]);
     }
     return checksum & 0xFFFF;
 }
@@ -708,6 +708,34 @@ bool Assets::Download(std::string url,
         ESP_LOGE(TAG, "Downloaded size (%u) does not match expected size (%u)",
                  (unsigned int)(header_collected + total_written), (unsigned int)content_length);
         success = false;
+    }
+
+    // Ensure sector 0 (for header-only images) and the 64 KiB BundleFS metadata
+    // ring (Banks 0..3) are erased before writing the legacy header, so older
+    // BundleFS catalog banks cannot shadow the newly downloaded legacy assets.bin.
+    if (success) {
+        constexpr size_t kBundleFsMetadataBytes = 64 * 1024;
+        const size_t min_erase_bytes = std::min<size_t>(
+            partition_->size, std::max<size_t>(content_length, kBundleFsMetadataBytes));
+        const size_t min_erase_sectors = (min_erase_bytes + SECTOR_SIZE - 1) / SECTOR_SIZE;
+        while (current_sector < min_erase_sectors) {
+            size_t sector_start = current_sector * SECTOR_SIZE;
+            size_t sector_end = sector_start + SECTOR_SIZE;
+            if (sector_end > partition_->size) {
+                ESP_LOGE(TAG, "Sector end (%u) exceeds partition size (%lu)", sector_end,
+                         partition_->size);
+                success = false;
+                break;
+            }
+            esp_err_t err = esp_partition_erase_range(partition_, sector_start, SECTOR_SIZE);
+            if (err != ESP_OK) {
+                ESP_LOGE(TAG, "Failed to erase sector %u at offset %u: %s", current_sector,
+                         sector_start, esp_err_to_name(err));
+                success = false;
+                break;
+            }
+            current_sector++;
+        }
     }
 
     // Write header
