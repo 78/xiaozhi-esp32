@@ -9,8 +9,19 @@
 #include <mutex>
 
 class NoAudioCodec : public AudioCodec {
+public:
+    static constexpr float kDefaultInputGainDb = 18.0f;
+    static constexpr int32_t kDefaultInputGainScale = 2048;  // Q8 relative to >> 16 (>> 13)
+
+    NoAudioCodec();
+    virtual void SetInputGain(float gain) override;
+    virtual ~NoAudioCodec();
+
 protected:
     std::mutex data_if_mutex_;
+    // Fixed-point Q8 gain multiplier relative to >> 16 (value = (sample32 * scale) >> 24).
+    // Default 2048 is bit-exact with >> 13 (~18 dB over 24-bit full scale).
+    std::atomic<int32_t> input_gain_scale_{kDefaultInputGainScale};
     // ISR counter: TX DMA buffers that physically left the codec. Written from
     // the on_sent ISR only, read from task code.
     std::atomic<uint32_t> tx_buffers_sent_{0};
@@ -33,27 +44,25 @@ private:
     // IRAM_ATTR on the definition: runs in ISR context when a TX DMA buffer has
     // physically left the codec. Keeps the whole ISR call path in IRAM.
     static bool TxSentCallback(i2s_chan_handle_t, i2s_event_data_t*, void* user);
-
-public:
-    virtual ~NoAudioCodec();
 };
 
 class NoAudioCodecDuplex : public NoAudioCodec {
 public:
-    NoAudioCodecDuplex(int input_sample_rate, int output_sample_rate, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din);
+    NoAudioCodecDuplex(int input_sample_rate, int output_sample_rate, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din, float input_gain = kDefaultInputGainDb);
 };
 
 class NoAudioCodecSimplex : public NoAudioCodec {
 public:
-    NoAudioCodecSimplex(int input_sample_rate, int output_sample_rate, gpio_num_t spk_bclk, gpio_num_t spk_ws, gpio_num_t spk_dout, gpio_num_t mic_sck, gpio_num_t mic_ws, gpio_num_t mic_din);
-    NoAudioCodecSimplex(int input_sample_rate, int output_sample_rate, gpio_num_t spk_bclk, gpio_num_t spk_ws, gpio_num_t spk_dout, i2s_std_slot_mask_t spk_slot_mask, gpio_num_t mic_sck, gpio_num_t mic_ws, gpio_num_t mic_din, i2s_std_slot_mask_t mic_slot_mask);
+    NoAudioCodecSimplex(int input_sample_rate, int output_sample_rate, gpio_num_t spk_bclk, gpio_num_t spk_ws, gpio_num_t spk_dout, gpio_num_t mic_sck, gpio_num_t mic_ws, gpio_num_t mic_din, float input_gain = kDefaultInputGainDb);
+    NoAudioCodecSimplex(int input_sample_rate, int output_sample_rate, gpio_num_t spk_bclk, gpio_num_t spk_ws, gpio_num_t spk_dout, i2s_std_slot_mask_t spk_slot_mask, gpio_num_t mic_sck, gpio_num_t mic_ws, gpio_num_t mic_din, i2s_std_slot_mask_t mic_slot_mask, float input_gain = kDefaultInputGainDb);
 };
 
 class NoAudioCodecSimplexPdm : public NoAudioCodec {
 public:
     NoAudioCodecSimplexPdm(int input_sample_rate, int output_sample_rate, gpio_num_t spk_bclk, gpio_num_t spk_ws, gpio_num_t spk_dout, gpio_num_t mic_sck,  gpio_num_t mic_din);
     NoAudioCodecSimplexPdm(int input_sample_rate, int output_sample_rate, gpio_num_t spk_bclk, gpio_num_t spk_ws, gpio_num_t spk_dout, i2s_std_slot_mask_t spk_slot_mask, gpio_num_t mic_sck,  gpio_num_t mic_din);
-    int Read(int16_t* dest, int samples);
+    void SetInputGain(float gain) override;
+    int Read(int16_t* dest, int samples) override;
 };
 
 #endif // _NO_AUDIO_CODEC_H

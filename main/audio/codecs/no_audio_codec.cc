@@ -1,11 +1,25 @@
 #include "no_audio_codec.h"
 
 #include <esp_log.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 
 #define TAG "NoAudioCodec"
+
+namespace {
+
+constexpr float kMinInputGainDb = -24.0f;
+constexpr float kMaxInputGainDb = 36.0f;
+constexpr int32_t kMinInputGainScale = 1;
+constexpr int32_t kMaxInputGainScale = 16384;
+
+}  // namespace
+
+NoAudioCodec::NoAudioCodec() {
+    input_gain_ = kDefaultInputGainDb;
+}
 
 NoAudioCodec::~NoAudioCodec() {
     if (rx_handle_ != nullptr) {
@@ -16,10 +30,26 @@ NoAudioCodec::~NoAudioCodec() {
     }
 }
 
-NoAudioCodecDuplex::NoAudioCodecDuplex(int input_sample_rate, int output_sample_rate, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din) {
+void NoAudioCodec::SetInputGain(float gain) {
+    if (!std::isfinite(gain)) {
+        ESP_LOGW(TAG, "Ignoring non-finite input gain");
+        return;
+    }
+    float clamped = std::clamp(gain, kMinInputGainDb, kMaxInputGainDb);
+    int32_t scale = static_cast<int32_t>(
+        std::lround(256.0 * std::pow(10.0, static_cast<double>(clamped) / 20.0)));
+    scale = std::clamp(scale, kMinInputGainScale, kMaxInputGainScale);
+    input_gain_scale_.store(scale, std::memory_order_relaxed);
+    AudioCodec::SetInputGain(clamped);
+}
+
+NoAudioCodecDuplex::NoAudioCodecDuplex(int input_sample_rate, int output_sample_rate, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din, float input_gain) {
     duplex_ = true;
     input_sample_rate_ = input_sample_rate;
     output_sample_rate_ = output_sample_rate;
+    if (input_gain != kDefaultInputGainDb) {
+        SetInputGain(input_gain);
+    }
 
     i2s_chan_config_t chan_cfg = {
         .id = XIAOZHI_I2S_PORT(0),
@@ -77,10 +107,13 @@ NoAudioCodecDuplex::NoAudioCodecDuplex(int input_sample_rate, int output_sample_
 }
 
 
-NoAudioCodecSimplex::NoAudioCodecSimplex(int input_sample_rate, int output_sample_rate, gpio_num_t spk_bclk, gpio_num_t spk_ws, gpio_num_t spk_dout, gpio_num_t mic_sck, gpio_num_t mic_ws, gpio_num_t mic_din) {
+NoAudioCodecSimplex::NoAudioCodecSimplex(int input_sample_rate, int output_sample_rate, gpio_num_t spk_bclk, gpio_num_t spk_ws, gpio_num_t spk_dout, gpio_num_t mic_sck, gpio_num_t mic_ws, gpio_num_t mic_din, float input_gain) {
     duplex_ = false;
     input_sample_rate_ = input_sample_rate;
     output_sample_rate_ = output_sample_rate;
+    if (input_gain != kDefaultInputGainDb) {
+        SetInputGain(input_gain);
+    }
 
     // Create a new channel for speaker
     i2s_chan_config_t chan_cfg = {
@@ -147,10 +180,13 @@ NoAudioCodecSimplex::NoAudioCodecSimplex(int input_sample_rate, int output_sampl
     ESP_LOGI(TAG, "Simplex channels created");
 }
 
-NoAudioCodecSimplex::NoAudioCodecSimplex(int input_sample_rate, int output_sample_rate, gpio_num_t spk_bclk, gpio_num_t spk_ws, gpio_num_t spk_dout, i2s_std_slot_mask_t spk_slot_mask, gpio_num_t mic_sck, gpio_num_t mic_ws, gpio_num_t mic_din, i2s_std_slot_mask_t mic_slot_mask){
+NoAudioCodecSimplex::NoAudioCodecSimplex(int input_sample_rate, int output_sample_rate, gpio_num_t spk_bclk, gpio_num_t spk_ws, gpio_num_t spk_dout, i2s_std_slot_mask_t spk_slot_mask, gpio_num_t mic_sck, gpio_num_t mic_ws, gpio_num_t mic_din, i2s_std_slot_mask_t mic_slot_mask, float input_gain) {
     duplex_ = false;
     input_sample_rate_ = input_sample_rate;
     output_sample_rate_ = output_sample_rate;
+    if (input_gain != kDefaultInputGainDb) {
+        SetInputGain(input_gain);
+    }
 
     // Create a new channel for speaker
     i2s_chan_config_t chan_cfg = {
@@ -296,9 +332,10 @@ int NoAudioCodec::Read(int16_t* dest, int samples) {
     }
 
     samples = bytes_read / sizeof(int32_t);
+    const int32_t gain_scale = input_gain_scale_.load(std::memory_order_relaxed);
     for (int i = 0; i < samples; i++) {
-        int32_t value = bit32_buffer[i] >> 12;
-        dest[i] = (value > INT16_MAX) ? INT16_MAX : (value < -INT16_MAX) ? -INT16_MAX : (int16_t)value;
+        int64_t value = (static_cast<int64_t>(bit32_buffer[i]) * gain_scale) >> 24;
+        dest[i] = static_cast<int16_t>(std::clamp<int64_t>(value, -INT16_MAX, INT16_MAX));
     }
     return samples;
 }
@@ -343,6 +380,8 @@ NoAudioCodecSimplexPdm::NoAudioCodecSimplexPdm(int input_sample_rate, int output
     duplex_ = false;
     input_sample_rate_ = input_sample_rate;
     output_sample_rate_ = output_sample_rate;
+    // PDM Read() treats input_gain_ as a linear multiplier where 0.0 means unity.
+    input_gain_ = 0.0f;
 
     // Create a new channel for speaker
     i2s_chan_config_t tx_chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(XIAOZHI_I2S_PORT(1), I2S_ROLE_MASTER);
@@ -415,6 +454,10 @@ NoAudioCodecSimplexPdm::NoAudioCodecSimplexPdm(int input_sample_rate, int output
     ESP_LOGE(TAG, "PDM is not supported");
 #endif
     ESP_LOGI(TAG, "Simplex channels created");
+}
+
+void NoAudioCodecSimplexPdm::SetInputGain(float gain) {
+    AudioCodec::SetInputGain(gain);
 }
 
 int NoAudioCodecSimplexPdm::Read(int16_t* dest, int samples) {
