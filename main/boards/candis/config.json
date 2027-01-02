@@ -1,0 +1,22 @@
+{
+    "type": "candis",
+    "target": "esp32s31",
+    "preview": true,
+    "builds": [
+        {
+            "name": "candis",
+            "idf_version": ">=6.1",
+            "sdkconfig_append": [
+                "CONFIG_CANDIS_NO_GRAPHIC_LIB=y",
+                "CONFIG_CANDIS_AUDIO=y",
+                "CONFIG_USE_MULTILINE_CHAT_MESSAGE=y",
+                "CONFIG_LV_THEME_DEFAULT_DARK=y",
+                "CONFIG_ESP_CONSOLE_NONE=y",
+                "CONFIG_ESP_CONSOLE_SECONDARY_NONE=y",
+                "CONFIG_TINYUSB_CDC_ENABLED=y",
+                "CONFIG_TINYUSB_CDC_TX_BUFSIZE=4096",
+                "CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP=n"
+            ]
+        }
+    ]
+}
