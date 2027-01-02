@@ -59,12 +59,15 @@ class AssetsTest(unittest.TestCase):
                 #include <string>
                 #include <vector>
                 inline std::vector<uint8_t> partition_data;
+                inline std::vector<uint8_t> http_payload;
+                inline size_t erased_end = 0;
                 inline bool partition_exists = true;
+                inline bool mock_http_enabled = false;
                 inline bool lvgl_ready = false, gui_available = false, monochrome = false;
                 inline int model_loads = 0, model_sets = 0, font_creations = 0;
                 inline int image_creations = 0, ui_calls = 0, theme_refreshes = 0;
                 inline int subtitle_updates = 0, lvgl_initializations = 0;
-                inline int network_calls = 0;
+                inline int network_calls = 0, erase_calls = 0;
             ''',
             "platform.h": r'''
                 #pragma once
@@ -109,6 +112,7 @@ class AssetsTest(unittest.TestCase):
                 inline const char* esp_err_to_name(int) { return "host error"; }
                 inline const esp_partition_t* esp_partition_find_first(int, int, const char*) {
                     static esp_partition_t partition;
+                    partition.size = static_cast<uint32_t>(partition_data.empty() ? 65536 : partition_data.size());
                     return partition_exists ? &partition : nullptr;
                 }
                 inline int esp_partition_read(const esp_partition_t*, size_t offset,
@@ -125,11 +129,24 @@ class AssetsTest(unittest.TestCase):
                 }
                 inline void esp_partition_munmap(esp_partition_mmap_handle_t) {}
                 inline size_t esp_partition_get_main_flash_sector_size() { return 4096; }
-                inline int esp_partition_erase_range(const esp_partition_t*, size_t, size_t) {
-                    std::abort();
+                inline int esp_partition_erase_range(const esp_partition_t*, size_t offset, size_t size) {
+                    if (!mock_http_enabled) std::abort();
+                    assert(offset + size <= partition_data.size());
+                    std::memset(partition_data.data() + offset, 0xFF, size);
+                    if (offset + size > erased_end) erased_end = offset + size;
+                    ++erase_calls;
+                    return ESP_OK;
                 }
-                inline int esp_partition_write(const esp_partition_t*, size_t,
-                                                const void*, size_t) { std::abort(); }
+                inline int esp_partition_write(const esp_partition_t*, size_t offset,
+                                                const void* src, size_t size) {
+                    if (!mock_http_enabled) std::abort();
+                    assert(offset + size <= partition_data.size());
+                    const auto* bytes = static_cast<const uint8_t*>(src);
+                    for (size_t i = 0; i < size; ++i) {
+                        partition_data[offset + i] &= bytes[i];
+                    }
+                    return ESP_OK;
+                }
             ''',
             "spi_flash_mmap.h": r'''
                 #pragma once
@@ -213,23 +230,49 @@ class AssetsTest(unittest.TestCase):
                 #include "display.h"
                 struct HttpError { std::string ToString() const { std::abort(); } };
                 struct HttpResult {
-                    explicit operator bool() const { std::abort(); }
-                    int operator*() const { std::abort(); }
+                    int value = 0;
+                    HttpResult(int v = 0) : value(v) {}
+                    explicit operator bool() const { return true; }
+                    int operator*() const { return value; }
                     HttpError error() const { std::abort(); }
                 };
                 struct Http {
-                    HttpResult Open(const char*, const std::string&) { std::abort(); }
-                    HttpResult GetStatusCode() { std::abort(); }
-                    size_t GetBodyLength() { std::abort(); }
-                    HttpResult Read(void*, size_t) { std::abort(); }
+                    size_t pos = 0;
+                    HttpResult Open(const char*, const std::string&) {
+                        if (!mock_http_enabled) std::abort();
+                        pos = 0;
+                        return {};
+                    }
+                    HttpResult GetStatusCode() { return 200; }
+                    size_t GetBodyLength() { return http_payload.size(); }
+                    HttpResult Read(void* buf, size_t len) {
+                        if (!mock_http_enabled) std::abort();
+                        size_t rem = http_payload.size() - pos;
+                        size_t take = rem < len ? rem : len;
+                        if (take > 0) {
+                            std::memcpy(buf, http_payload.data() + pos, take);
+                            pos += take;
+                        }
+                        return static_cast<int>(take);
+                    }
                 };
-                struct Network { std::unique_ptr<Http> CreateHttp(int) { std::abort(); } };
+                struct Network {
+                    std::unique_ptr<Http> CreateHttp(int) {
+                        if (!mock_http_enabled) std::abort();
+                        return std::make_unique<Http>();
+                    }
+                };
                 class Board {
                 public:
                     Display* display = nullptr;
                     static Board& GetInstance() { static Board board; return board; }
                     Display* GetDisplay() { return display; }
-                    Network* GetNetwork() { ++network_calls; std::abort(); }
+                    Network* GetNetwork() {
+                        ++network_calls;
+                        if (!mock_http_enabled) std::abort();
+                        static Network network;
+                        return &network;
+                    }
                 };
             ''',
         }
@@ -299,6 +342,29 @@ class AssetsTest(unittest.TestCase):
                               << ",\"network_calls\":" << network_calls << "}\n";
                     return 0;
                 }
+                if (mode == "download-erases-bundlefs") {
+                    mock_http_enabled = true;
+                    partition_exists = true;
+                    partition_data.assign(256 * 1024, 0xFF);
+                    // Simulate an active committed BundleFS catalog magic in Bank 1 (16 KiB).
+                    std::memcpy(partition_data.data() + 16384, "MPBUNDLE", 8);
+                    std::ifstream input(argv[2], std::ios::binary);
+                    assert(input);
+                    http_payload.assign(std::istreambuf_iterator<char>(input), {});
+                    NoDisplay headless;
+                    Board::GetInstance().display = &headless;
+                    auto& assets = Assets::GetInstance();
+                    bool downloaded = assets.Download("http://example.com/assets.bin", nullptr);
+                    bool bank1_erased = true;
+                    for (size_t i = 16384; i < 65536; ++i) {
+                        if (partition_data[i] != 0xFF) { bank1_erased = false; break; }
+                    }
+                    std::cout << "{\"downloaded\":" << downloaded
+                              << ",\"valid\":" << assets.partition_valid()
+                              << ",\"erased_end\":" << erased_end
+                              << ",\"bank1_erased\":" << bank1_erased << "}\n";
+                    return 0;
+                }
                 lvgl_ready = mode == "headless-initialized" || mode == "oled" ||
                              mode == "lcd" || mode == "lcd-no-refresh";
                 gui_available = mode == "gui-uninitialized" || mode == "oled" ||
@@ -331,9 +397,9 @@ class AssetsTest(unittest.TestCase):
             }
         '''), encoding="utf-8")
         cls.executable = build / "assets_test"
-        # Firmware targets use unsigned char when calculating the packed byte checksum.
+        # Compile with default host char signedness to catch sign-extension bugs.
         compilation = subprocess.run(
-            compiler + ["-std=c++17", "-fno-exceptions", "-fno-rtti", "-funsigned-char",
+            compiler + ["-std=c++17", "-fno-exceptions", "-fno-rtti",
                         "-DHAVE_LVGL=1", "-DASSETS_DISABLE_BUNDLEFS=1",
                         "-DTEXT_FONT_SIZE=16", "-DTEXT_FONT_BPP=4", *cjson_flags,
                         f"-I{build}", f"-I{ROOT / 'main'}", f"-I{ROOT / 'main/display'}",
@@ -380,6 +446,38 @@ class AssetsTest(unittest.TestCase):
                                 capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), {"downloaded": 0, "network_calls": 0})
+
+    def test_checksum_handles_high_bit_bytes_with_signed_char(self):
+        index_data = json.dumps({"version": 1, "srmodels": "models.bin"}).encode()
+        # Include bytes >= 0x80 and length >= 128 to trigger sign-extension if cast is missing.
+        blob = b"models" + bytes(range(256))
+        table = (
+            struct.pack("<32sIIHH", b"index.json", len(index_data), 0, 0, 0)
+            + struct.pack("<32sIIHH", b"models.bin", len(blob), 2 + len(index_data), 0, 0)
+        )
+        data = b"ZZ" + index_data + b"ZZ" + blob
+        result = self.apply_raw_payload("headless", 2, table + data)
+        self.assertEqual(result["applied"], 1)
+        self.assertEqual(result["model_loads"], 1)
+
+    def test_download_erases_stale_bundlefs_banks(self):
+        index_data = json.dumps({"version": 1, "srmodels": "models.bin"}).encode()
+        table = (
+            struct.pack("<32sIIHH", b"index.json", len(index_data), 0, 0, 0)
+            + struct.pack("<32sIIHH", b"models.bin", 6, 2 + len(index_data), 0, 0)
+        )
+        payload = table + b"ZZ" + index_data + b"ZZmodels"
+        fixture = Path(self.directory.name) / "small_legacy.bin"
+        fixture.write_bytes(
+            struct.pack("<III", 2, sum(payload) & 0xFFFF, len(payload)) + payload
+        )
+        self.assertLess(fixture.stat().st_size, 4096)
+        result = subprocess.run([str(self.executable), "download-erases-bundlefs", str(fixture)],
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {
+            "downloaded": 1, "valid": 1, "erased_end": 65536, "bank1_erased": 1,
+        })
 
     def test_unavailable_ui_preserves_speech_without_rendering_or_glyph_push(self):
         for mode in ("null", "headless", "headless-initialized", "gui-uninitialized"):
