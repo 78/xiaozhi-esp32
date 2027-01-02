@@ -1556,6 +1556,79 @@ class BuildOptionTests(unittest.TestCase):
         self.assertIn("CONFIG_XIAOZHI_CAMERA_HMIRROR=n", options)
         self.assertIn("CONFIG_XIAOZHI_CAMERA_VFLIP=y", options)
 
+    def test_server_aec_kconfig_removes_unstable_label(self):
+        kconfig = (ROOT / "main/Kconfig.projbuild").read_text(encoding="utf-8")
+        section = kconfig.split("config USE_SERVER_AEC\n", 1)[1].split(
+            "config USE_AUDIO_DEBUGGER\n", 1
+        )[0]
+        self.assertIn('bool "Enable Server-Side AEC"', section)
+        self.assertNotIn("Unstable", section)
+
+    def test_aec_mode_exposes_server_option_for_audio_processor_boards_only(self):
+        variants = build._collect_variants(idf_version=(6, 1, 0))
+        by_name = {v["name"]: v for v in variants}
+
+        # Device-AEC + PSRAM S3 board exposes off, device, and server.
+        lichuang = by_name["lichuang-dev"]
+        lichuang_aec = next(
+            o for o in lichuang["build_options"] if o["key"] == "aec_mode"
+        )
+        self.assertEqual(
+            [c["value"] for c in lichuang_aec["choices"]],
+            ["off", "device", "server"],
+        )
+        self.assertEqual(lichuang_aec["default"], "device")
+
+        # S3 + PSRAM board without device AEC exposes off and server.
+        bread = by_name["bread-compact-ml307"]
+        bread_aec = next(
+            o for o in bread["build_options"] if o["key"] == "aec_mode"
+        )
+        self.assertEqual(
+            [c["value"] for c in bread_aec["choices"]],
+            ["off", "server"],
+        )
+        self.assertEqual(bread_aec["default"], "off")
+
+        # C3, classic ESP32, and no-PSRAM S3 boards do not expose aec_mode.
+        for name in ("xmini-c3", "bread-compact-esp32", "atoms3-echo-base"):
+            with self.subTest(board=name):
+                self.assertNotIn(
+                    "aec_mode",
+                    {o["key"] for o in by_name[name]["build_options"]},
+                )
+
+        # Verify sdkconfig expansion for server, device, and off modes.
+        server_norm = build._normalize_build_options(
+            bread["build_options"], {"aec_mode": "server"}
+        )
+        server_cfg = build._build_options_sdkconfig(
+            bread["build_options"], server_norm, {}
+        )
+        self.assertIn("CONFIG_USE_DEVICE_AEC=n", server_cfg)
+        self.assertIn("CONFIG_USE_SERVER_AEC=y", server_cfg)
+        self.assertIn("CONFIG_USE_AUDIO_PROCESSOR=y", server_cfg)
+
+        device_norm = build._normalize_build_options(
+            lichuang["build_options"], {"aec_mode": "device"}
+        )
+        device_cfg = build._build_options_sdkconfig(
+            lichuang["build_options"], device_norm, {}
+        )
+        self.assertIn("CONFIG_USE_DEVICE_AEC=y", device_cfg)
+        self.assertIn("CONFIG_USE_SERVER_AEC=n", device_cfg)
+        self.assertIn("CONFIG_USE_AUDIO_PROCESSOR=y", device_cfg)
+
+        off_norm = build._normalize_build_options(
+            lichuang["build_options"], {"aec_mode": "off"}
+        )
+        off_cfg = build._build_options_sdkconfig(
+            lichuang["build_options"], off_norm, {}
+        )
+        self.assertIn("CONFIG_USE_DEVICE_AEC=n", off_cfg)
+        self.assertIn("CONFIG_USE_SERVER_AEC=n", off_cfg)
+        self.assertNotIn("CONFIG_USE_AUDIO_PROCESSOR=y", off_cfg)
+
     def test_s31_camera_orientation_defaults_to_auto_and_preserves_manual_overrides(self):
         config = json.loads(
             (ROOT / "main/boards/espressif/esp32-s31-korvo-1/config.json").read_text(
