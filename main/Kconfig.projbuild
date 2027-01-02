@@ -1146,11 +1146,12 @@ config USE_DEVICE_AEC
         reasonable acoustic coupling between microphone and speaker.
 
 config USE_SERVER_AEC
-    bool "Enable Server-Side AEC (Unstable)"
+    bool "Enable Server-Side AEC"
     default n
     depends on USE_AUDIO_PROCESSOR
     help
-        To work perperly, server-side AEC requires server support
+        Enable server-side Acoustic Echo Cancellation.
+        Requires server support and an acoustic layout without severe clipping.
 
 config USE_AUDIO_DEBUGGER
     bool "Enable Audio Debugger"

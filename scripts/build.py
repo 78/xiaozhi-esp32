@@ -327,18 +327,10 @@ def _print_wake_word_list(wake_words: list[dict[str, object]]) -> None:
     print("\nSpecial values: nihaoxiaozhi, hiesp, disabled")
 
 
-def _board_supports_wake_word(
+def _board_has_spiram(
     target: str,
     sdkconfig_append: list[str],
 ) -> bool:
-    """Respect board opt-outs as well as target and PSRAM requirements."""
-    if _sdkconfig_assignments(sdkconfig_append).get("CONFIG_WAKE_WORD_DISABLED") == "y":
-        return False
-    if target in _LITE_WAKE_WORD_TARGETS:
-        return True
-    if target not in _AFE_WAKE_WORD_TARGETS | {"esp32"}:
-        return False
-
     defaults: list[str] = []
     for path in (Path("sdkconfig.defaults"), Path(f"sdkconfig.defaults.{target}")):
         if not path.exists():
@@ -352,6 +344,32 @@ def _board_supports_wake_word(
         _merge_sdkconfig_options(defaults, sdkconfig_append)
     )
     return assignments.get("CONFIG_SPIRAM") == "y"
+
+
+def _board_supports_audio_processor(
+    target: str,
+    sdkconfig_append: list[str],
+) -> bool:
+    """Match Kconfig USE_AUDIO_PROCESSOR: S3/P4/S31 with PSRAM and not opted out."""
+    if target not in _AFE_WAKE_WORD_TARGETS:
+        return False
+    if _sdkconfig_assignments(sdkconfig_append).get("CONFIG_USE_AUDIO_PROCESSOR") == "n":
+        return False
+    return _board_has_spiram(target, sdkconfig_append)
+
+
+def _board_supports_wake_word(
+    target: str,
+    sdkconfig_append: list[str],
+) -> bool:
+    """Respect board opt-outs as well as target and PSRAM requirements."""
+    if _sdkconfig_assignments(sdkconfig_append).get("CONFIG_WAKE_WORD_DISABLED") == "y":
+        return False
+    if target in _LITE_WAKE_WORD_TARGETS:
+        return True
+    if target not in _AFE_WAKE_WORD_TARGETS | {"esp32"}:
+        return False
+    return _board_has_spiram(target, sdkconfig_append)
 
 
 def _board_default_wake_word(sdkconfig_append: list[str]) -> Optional[str]:
@@ -706,16 +724,27 @@ def _build_option_definitions(
             },
         ))
 
+    supports_audio_processor = _board_supports_audio_processor(target, sdkconfig_append)
     aec_boards = _kconfig_config_board_dependencies("USE_DEVICE_AEC")
-    if board_config in aec_boards:
+    supports_device_aec = supports_audio_processor and board_config in aec_boards
+    supports_server_aec = supports_audio_processor
+    if supports_device_aec or supports_server_aec:
+        aec_choices = [{"value": "off", "label": "Off"}]
+        if supports_device_aec:
+            aec_choices.append({"value": "device", "label": "Device-side AEC"})
+        if supports_server_aec:
+            aec_choices.append({"value": "server", "label": "Server-side AEC"})
+        if supports_device_aec and assignments.get("CONFIG_USE_DEVICE_AEC") == "y":
+            aec_default = "device"
+        elif supports_server_aec and assignments.get("CONFIG_USE_SERVER_AEC") == "y":
+            aec_default = "server"
+        else:
+            aec_default = "off"
         definitions.append({
             "key": "aec_mode",
             "type": "select",
-            "default": "device" if assignments.get("CONFIG_USE_DEVICE_AEC") == "y" else "off",
-            "choices": [
-                {"value": "off", "label": "Off"},
-                {"value": "device", "label": "Device-side AEC"},
-            ],
+            "default": aec_default,
+            "choices": aec_choices,
         })
 
     # ESP32-P4 obtains networking through a companion chip and cannot enable
@@ -869,12 +898,14 @@ def _build_options_sdkconfig(
         result.append(f"CONFIG_USE_MULTILINE_CHAT_MESSAGE={'y' if options['multiline_chat'] else 'n'}")
 
     if "aec_mode" in options:
-        device = options["aec_mode"] == "device"
+        mode = options["aec_mode"]
+        device = mode == "device"
+        server = mode == "server"
         result.extend((
             f"CONFIG_USE_DEVICE_AEC={'y' if device else 'n'}",
-            "CONFIG_USE_SERVER_AEC=n",
+            f"CONFIG_USE_SERVER_AEC={'y' if server else 'n'}",
         ))
-        if device:
+        if device or server:
             result.append("CONFIG_USE_AUDIO_PROCESSOR=y")
 
     if "wifi_provisioning" in options:
