@@ -679,6 +679,9 @@ choice BOARD_TYPE
     config BOARD_TYPE_YUNLIAO_S3
         bool "Yunliao S3 (小智云聊)"
         depends on IDF_TARGET_ESP32S3
+    config BOARD_TYPE_WHA103
+        bool "YYLX WHA103"
+        depends on IDF_TARGET_ESP32C3
     config BOARD_TYPE_ZECTRIX_S3_EPAPER_4_2
         bool "Zectrix S3 ePaper 4.2"
         depends on IDF_TARGET_ESP32S3
