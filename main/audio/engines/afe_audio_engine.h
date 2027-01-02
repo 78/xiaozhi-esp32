@@ -99,6 +99,8 @@ private:
     std::string last_detected_wake_word_;
     std::vector<int16_t> input_buffer_;
     std::vector<int16_t> output_buffer_;
+    // Serializes UpdateActiveState() transitions; always lock before input_buffer_mutex_.
+    std::mutex state_mutex_;
     std::mutex input_buffer_mutex_;
     xz_aec_t* xz_aec_ = nullptr;
     TaskHandle_t aec_task_ = nullptr;
@@ -125,7 +127,10 @@ private:
     std::deque<std::vector<uint8_t>> wake_word_opus_;
     std::mutex wake_word_mutex_;
     std::condition_variable wake_word_cv_;
+    bool wake_word_encoding_ = false;
+    bool wake_word_encode_task_running_ = false;
 
+    void CleanupPartialInit();
     void ProcessingTask();
     void AecTask();
     void UpdateActiveState();

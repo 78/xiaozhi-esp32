@@ -30,6 +30,7 @@ class WakeWordEncodeCleanupTest(unittest.TestCase):
         xz_cc = (ROOT / 'main/audio/wake_words/xiaozhi_wake.cc').read_text(encoding='utf8')
         mn_cc = (ROOT / 'main/audio/wake_words/esp_multinet.cc').read_text(encoding='utf8')
         afe_method = block(afe_cc, 'void AfeAudioEngine::EncodeWakeWordData()')
+        afe_get_method = block(afe_cc, 'bool AfeAudioEngine::GetWakeWordOpus(std::vector<uint8_t>& opus)')
         xz_method = block(xz_cc, 'void XiaozhiWake::EncodeWakeWordData()')
         mn_method = block(mn_cc, 'void EspMultiNet::EncodeWakeWordData()')
 
@@ -44,7 +45,9 @@ class WakeWordEncodeCleanupTest(unittest.TestCase):
 #include <new>
 #include <vector>
 
+#ifndef CONFIG_SEND_WAKE_WORD_DATA
 #define CONFIG_SEND_WAKE_WORD_DATA 1
+#endif
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_INTERNAL 2
 #define ESP_AUDIO_ERR_OK 0
@@ -108,9 +111,12 @@ struct esp_audio_enc_out_frame_t {
 };
 
 static bool g_fail_open = false;
+static bool g_fail_heap_alloc = false;
+static bool g_fail_task_create = false;
 static int g_open_count = 0;
 static int g_close_count = 0;
 static int g_task_deletes = 0;
+static int g_task_creates = 0;
 static size_t g_max_live_during_encode = 0;
 
 struct XiaozhiWake;
@@ -118,7 +124,10 @@ static XiaozhiWake* g_active_xz_wake = nullptr;
 static std::mutex* g_active_mutex = nullptr;
 
 int64_t esp_timer_get_time() { return 1000; }
-void* heap_caps_malloc(size_t n, int) { return std::malloc(n ? n : 1); }
+void* heap_caps_malloc(size_t n, int) {
+    if (g_fail_heap_alloc) return nullptr;
+    return std::malloc(n ? n : 1);
+}
 void heap_caps_free(void* p) { std::free(p); }
 
 int esp_opus_enc_open(esp_opus_enc_config_t*, size_t, void** handle) {
@@ -161,6 +170,10 @@ struct FakeCache {
 
 TaskHandle_t xTaskCreateStatic(void (*fn)(void*), const char*, size_t, void* arg, int,
                                StackType_t*, StaticTask_t*) {
+    ++g_task_creates;
+    if (g_fail_task_create) {
+        return nullptr;
+    }
     fn(arg);
     return reinterpret_cast<TaskHandle_t>(1);
 }
@@ -179,6 +192,7 @@ struct XiaozhiWake {
     StackType_t* wake_word_encode_task_stack_ = nullptr;
 
     void EncodeWakeWordData();
+    bool GetWakeWordOpus(std::vector<uint8_t>&) { return false; }
     ~XiaozhiWake() {
         if (wake_word_encode_task_stack_) heap_caps_free(wake_word_encode_task_stack_);
         if (wake_word_encode_task_buffer_) heap_caps_free(wake_word_encode_task_buffer_);
@@ -193,11 +207,14 @@ struct AfeAudioEngine {
     std::deque<std::vector<uint8_t>> wake_word_opus_;
     std::mutex wake_word_mutex_;
     std::condition_variable wake_word_cv_;
+    bool wake_word_encoding_ = false;
+    bool wake_word_encode_task_running_ = false;
     TaskHandle_t wake_word_encode_task_ = nullptr;
     StaticTask_t* wake_word_encode_task_buffer_ = nullptr;
     StackType_t* wake_word_encode_task_stack_ = nullptr;
 
     void EncodeWakeWordData();
+    bool GetWakeWordOpus(std::vector<uint8_t>& opus);
     ~AfeAudioEngine() {
         if (wake_word_encode_task_stack_) heap_caps_free(wake_word_encode_task_stack_);
         if (wake_word_encode_task_buffer_) heap_caps_free(wake_word_encode_task_buffer_);
@@ -234,14 +251,20 @@ void vTaskDelete(void*) {
 
 @afe_method
 
+@afe_get_method
+
 @xz_method
 
 @mn_method
 
 static void reset_counters() {
+    g_fail_open = false;
+    g_fail_heap_alloc = false;
+    g_fail_task_create = false;
     g_open_count = 0;
     g_close_count = 0;
     g_task_deletes = 0;
+    g_task_creates = 0;
     g_max_live_during_encode = 0;
     g_active_xz_wake = nullptr;
     g_active_mutex = nullptr;
@@ -249,17 +272,23 @@ static void reset_counters() {
 }
 
 int main() {
-    // 1. AfeAudioEngine normal encode path
+#if CONFIG_SEND_WAKE_WORD_DATA
+    // 1. AfeAudioEngine normal encode path + drain via GetWakeWordOpus
     reset_counters();
-    g_fail_open = false;
     {
         AfeAudioEngine engine;
+        std::vector<uint8_t> opus;
+        // Idle GetWakeWordOpus must return false without blocking
+        assert(!engine.GetWakeWordOpus(opus));
         engine.EncodeWakeWordData();
         assert(g_open_count == 1 && g_close_count == 1 && g_task_deletes == 1);
         assert(g_max_live_during_encode == 1);
         assert(engine.wake_word_audio_cache_.cleared);
-        assert(engine.wake_word_opus_.size() == 3);
-        assert(engine.wake_word_opus_.back().empty());
+        assert(!engine.wake_word_encode_task_running_);
+        assert(engine.GetWakeWordOpus(opus) && opus.size() == 1 && opus[0] == 0x42);
+        assert(engine.GetWakeWordOpus(opus) && opus.size() == 1 && opus[0] == 0x42);
+        assert(!engine.GetWakeWordOpus(opus));
+        assert(!engine.wake_word_encoding_);
     }
 
     // 2. AfeAudioEngine encoder-open failure path
@@ -270,13 +299,55 @@ int main() {
         engine.EncodeWakeWordData();
         assert(g_open_count == 1 && g_close_count == 0 && g_task_deletes == 1);
         assert(engine.wake_word_audio_cache_.cleared);
-        assert(engine.wake_word_opus_.size() == 1);
-        assert(engine.wake_word_opus_.back().empty());
+        assert(!engine.wake_word_encode_task_running_);
+        std::vector<uint8_t> opus;
+        assert(!engine.GetWakeWordOpus(opus));
+    }
+
+    // 2b. AfeAudioEngine empty cache fast path (no alloc, no task)
+    reset_counters();
+    {
+        AfeAudioEngine engine;
+        engine.wake_word_audio_cache_.samples = 0;
+        engine.EncodeWakeWordData();
+        assert(g_task_creates == 0);
+        assert(engine.wake_word_encode_task_stack_ == nullptr);
+        assert(engine.wake_word_encode_task_buffer_ == nullptr);
+        std::vector<uint8_t> opus;
+        assert(!engine.GetWakeWordOpus(opus));
+        assert(!engine.wake_word_encoding_);
+    }
+
+    // 2c. AfeAudioEngine stack/TCB OOM graceful fallback (no assert abort)
+    reset_counters();
+    g_fail_heap_alloc = true;
+    {
+        AfeAudioEngine engine;
+        engine.EncodeWakeWordData();
+        assert(g_task_creates == 0);
+        assert(engine.wake_word_audio_cache_.cleared);
+        assert(!engine.wake_word_encode_task_running_);
+        std::vector<uint8_t> opus;
+        assert(!engine.GetWakeWordOpus(opus));
+        assert(!engine.wake_word_encoding_);
+    }
+
+    // 2d. AfeAudioEngine xTaskCreateStatic failure fallback
+    reset_counters();
+    g_fail_task_create = true;
+    {
+        AfeAudioEngine engine;
+        engine.EncodeWakeWordData();
+        assert(g_task_creates == 1 && g_task_deletes == 0);
+        assert(engine.wake_word_audio_cache_.cleared);
+        assert(!engine.wake_word_encode_task_running_);
+        std::vector<uint8_t> opus;
+        assert(!engine.GetWakeWordOpus(opus));
+        assert(!engine.wake_word_encoding_);
     }
 
     // 3. XiaozhiWake normal encode path
     reset_counters();
-    g_fail_open = false;
     {
         XiaozhiWake xz;
         g_active_xz_wake = &xz;
@@ -306,7 +377,6 @@ int main() {
 
     // 5. EspMultiNet normal encode path
     reset_counters();
-    g_fail_open = false;
     {
         EspMultiNet mn;
         g_active_mutex = &mn.wake_word_mutex_;
@@ -330,26 +400,40 @@ int main() {
         assert(mn.wake_word_opus_.size() == 1);
         assert(mn.wake_word_opus_.back().empty());
     }
+#else
+    // CONFIG_SEND_WAKE_WORD_DATA=0 must be a clean no-op with zero task/alloc
+    reset_counters();
+    {
+        AfeAudioEngine engine;
+        std::vector<uint8_t> opus;
+        engine.EncodeWakeWordData();
+        assert(g_task_creates == 0);
+        assert(!engine.GetWakeWordOpus(opus));
+    }
+#endif
 
     return 0;
 }
 """
         code = (code.replace('@afe_method', afe_method)
+                    .replace('@afe_get_method', afe_get_method)
                     .replace('@xz_method', xz_method)
                     .replace('@mn_method', mn_method))
-        self.compile_and_run(code)
+        self.compile_and_run(code, ['-DCONFIG_SEND_WAKE_WORD_DATA=1'])
+        self.compile_and_run(code, ['-DCONFIG_SEND_WAKE_WORD_DATA=0'])
 
-    def compile_and_run(self, code):
+    def compile_and_run(self, code, extra_flags=None):
         if not shutil.which('c++') and not importlib.util.find_spec('ziglang'):
             self.skipTest('requires c++ or ziglang')
         compiler = ([shutil.which('c++')]
                     if shutil.which('c++')
                     else [sys.executable, '-m', 'ziglang', 'c++'])
+        flags = list(extra_flags or [])
         with tempfile.TemporaryDirectory() as directory:
             src = Path(directory) / 'test.cc'
             exe = src.with_suffix('.exe')
             src.write_text(code, encoding='utf8')
-            subprocess.run([*compiler, '-std=c++17', str(src), '-o', str(exe)], check=True)
+            subprocess.run([*compiler, '-std=c++17', '-UNDEBUG', *flags, str(src), '-o', str(exe)], check=True)
             subprocess.run([str(exe)], check=True)
 
 
